@@ -3,7 +3,7 @@
 ## Notes: Warns in combat when no Seal is active. /seal config for options.
 ## Author: joshe
 ## Category: Combat
-## Version: 1.0.6
+## Version: 1.0.7
 ## IconTexture: Interface\Icons\Ability_ThunderBolt
 ## SavedVariables: SealCheckDB
 ## X-License: MIT

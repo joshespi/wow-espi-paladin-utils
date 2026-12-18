@@ -103,9 +103,16 @@ local swingFailUntil = 0    -- GetTime() that warning lapses unless the error re
 local lastSoft = 0          -- GetTime() of the last soft cue
 local noAttackSince         -- GetTime() we first saw "in combat, not swinging", nil = n/a
 
-local DISCORD_URL = "https://discord.gg/6QXzmaSjW"
-local ISSUES_URL = "https://github.com/joshespi/espi-paladin-utils/issues"
-local DONATE_BTC = "bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq"
+-- shown in the options panel; each list also backs its slash command
+local FEEDBACK_LINKS = {   -- /seal discord
+    { label = "Discord",       text = "https://discord.gg/6QXzmaSjW" },
+    { label = "GitHub issues", text = "https://github.com/joshespi/espi-paladin-utils/issues" },
+}
+local DONATE_LINKS = {     -- /seal donate
+    { label = "Bitcoin (BTC)",   text = "bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq" },
+    { label = "Venmo",           text = "https://venmo.com/u/Josh-Espinoza-18" },
+    { label = "GitHub Sponsors", text = "https://github.com/sponsors/joshespi" },
+}
 
 local VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)("SealCheck", "Version") or "?"
 
@@ -487,18 +494,13 @@ local function BuildOptions()
     Button("Reset position", ResetLayout, 272)
     y = y - 40
 
-    local prev
-    local function CopyBox(label, text, width)
+    local function CopyBox(label, text)
         local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        if prev then
-            fs:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", -6, -16)
-        else
-            fs:SetPoint("TOPLEFT", 16, y)
-        end
+        fs:SetPoint("TOPLEFT", 16, y - 3)
         fs:SetText(label)
         local box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-        box:SetSize(width, 20)
-        box:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 6, -6)
+        box:SetSize(340, 20)
+        box:SetPoint("TOPLEFT", 136, y)
         box:SetAutoFocus(false)
         box:SetText(text)
         box:SetCursorPosition(0)
@@ -507,12 +509,15 @@ local function BuildOptions()
             if user then self:SetText(text); self:HighlightText() end
         end)
         box:SetScript("OnEscapePressed", box.ClearFocus)
-        prev = box
+        y = y - 24
     end
 
-    CopyBox("Feature requests and bug reports (Discord, Ctrl+C to copy):", DISCORD_URL, 240)
-    CopyBox("Bug reports (GitHub issues, Ctrl+C to copy):", ISSUES_URL, 320)
-    CopyBox("Enjoying the addon? Donations (BTC, Ctrl+C to copy):", DONATE_BTC, 300)
+    local links = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    links:SetPoint("TOPLEFT", 16, y)
+    links:SetText("Feedback and donations (Ctrl+C to copy)")
+    y = y - 20
+    for _, l in ipairs(FEEDBACK_LINKS) do CopyBox(l.label, l.text) end
+    for _, l in ipairs(DONATE_LINKS) do CopyBox(l.label, l.text) end
 
     panel:SetScript("OnShow", RefreshOptions)
 
@@ -638,6 +643,10 @@ end)
 
 local function OnOff(v) return v and "on" or "off" end
 
+local function PrintLinks(links)
+    for _, l in ipairs(links) do Print(l.label .. ": " .. l.text) end
+end
+
 local HELP = {
     "/seal config - open options panel",
     "/seal unlock | lock - move the icon",
@@ -645,7 +654,8 @@ local HELP = {
     "/seal toggle | sound | sound2 | attack | mounted | vehicle - toggles",
     "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec>",
     "/seal reset | status",
-    "Feedback / bugs: " .. DISCORD_URL .. " | " .. ISSUES_URL,
+    "/seal discord - Discord and GitHub issues",
+    "/seal donate - donation links",
 }
 
 SLASH_SEALCHECK1 = "/sealcheck"
@@ -688,10 +698,9 @@ SlashCmdList.SEALCHECK = function(msg)
         StartTest()
         Print(string.format("previewing alert for %ds", TEST_SECS))
     elseif cmd == "discord" then
-        Print("feature requests and bug reports: " .. DISCORD_URL)
-        Print("GitHub issues: " .. ISSUES_URL)
+        PrintLinks(FEEDBACK_LINKS)
     elseif cmd == "donate" then
-        Print("BTC donations (optional, appreciated): " .. DONATE_BTC)
+        PrintLinks(DONATE_LINKS)
     elseif cmd == "reset" then
         ResetLayout()
         Print("position and size reset")

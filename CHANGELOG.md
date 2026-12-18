@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.7
+
+- Added: Venmo and GitHub Sponsors donation links (`/seal donate` and the options panel).
+- Changed: options panel links are now one compact row each under a "Feedback and donations" heading.
+- Changed: `/seal help` lists `/seal discord` and `/seal donate` instead of printing the links.
+
 ## 1.0.6
 
 - Changed: the soft cue sound no longer uses the whisper sound; now a map ping.

@@ -38,14 +38,17 @@ Buffs are hidden ("secret") in combat, so it tracks your seal by watching your o
 | `reset` | Reset position and size |
 | `status` | Show tracked seal state and learned durations |
 | `discord` | Print the Discord and GitHub issues links |
-| `donate` | Print the BTC donation address |
+| `donate` | Print the Bitcoin address and the Venmo and GitHub Sponsors links |
 
 ## Feedback
-Feature requests and bug reports: [Discord](https://discord.gg/6QXzmaSjW)
-Bug reports: [GitHub issues](https://github.com/joshespi/espi-paladin-utils/issues)
+Request a feature or report a bug on [Discord](https://discord.gg/6QXzmaSjW) or through [GitHub Issues](https://github.com/joshespi/espi-paladin-utils/issues).
 
 ## Support
-Totally optional. If you want to chip in, BTC: `bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq`
+Donations are optional and appreciated.
+
+- Bitcoin (BTC) address `bc1q3742790fs0xe93nlcj3e4ta5m0fenykkt5euqq`
+- [Venmo](https://venmo.com/u/Josh-Espinoza-18)
+- [GitHub Sponsors](https://github.com/sponsors/joshespi)
 
 ## Installation
 Extract the `SealCheck` folder into your `Interface/AddOns` directory.
