@@ -5,7 +5,18 @@
 -- Judgement doesn't consume the seal on Forever, so it isn't tracked.
 
 local ADDON_TITLE = "Espi Paladin Utils"
-local SEAL_PATTERN = "^Seal of "
+local SEAL_PATTERN = "^Seal of "   -- English fallback when a name isn't in SEAL_NAMES
+-- One rank of each seal; spell names don't change by rank, so these give the
+-- client's localized names. Filled into SEAL_NAMES at login.
+local SEAL_SPELL_IDS = {
+    20154, -- Seal of Righteousness
+    21082, -- Seal of the Crusader
+    20375, -- Seal of Command
+    20164, -- Seal of Justice
+    20165, -- Seal of Light
+    20166, -- Seal of Wisdom
+}
+local SEAL_NAMES = {}
 local DEFAULT_DURATION = 30
 local TICK = 0.2
 local TEST_SECS = 3
@@ -52,6 +63,7 @@ local issecret = issecretvalue or function() return false end
 -- Dropdown choices (SOUNDKIT key, label). Entries the client lacks are dropped.
 -- TELL_MESSAGE is deliberately absent: it's the whisper sound.
 local SOUND_CHOICES = {}
+local soundLabels = {}
 for _, c in ipairs({
     { "RAID_WARNING", "Raid Warning" },
     { "MAP_PING", "Map Ping" },
@@ -66,8 +78,10 @@ for _, c in ipairs({
 }) do
     if SOUNDKIT and SOUNDKIT[c[1]] then
         SOUND_CHOICES[#SOUND_CHOICES + 1] = { key = c[1], label = c[2] }
+        soundLabels[#soundLabels + 1] = c[2]
     end
 end
+local SOUND_LABELS = table.concat(soundLabels, " | ")   -- "Raid Warning | Map Ping | ...", for slash usage text
 
 local function FindChoice(key)
     for _, c in ipairs(SOUND_CHOICES) do
@@ -84,6 +98,16 @@ end
 local function PlayChoice(key, fallbackKey)
     local id = SOUNDKIT and (SOUNDKIT[key] or (fallbackKey and SOUNDKIT[fallbackKey]))
     if id then PlaySound(id, "Master") end
+end
+
+-- Matches typed text to a choice by label or SOUNDKIT key, ignoring case, spaces, underscores.
+local function Squash(s) return (s:lower():gsub("[%s_]", "")) end
+local function MatchChoice(text)
+    local want = Squash(text)
+    if want == "" then return nil end
+    for _, c in ipairs(SOUND_CHOICES) do
+        if Squash(c.label) == want or Squash(c.key) == want then return c end
+    end
 end
 
 local db
@@ -122,7 +146,16 @@ end
 
 local function IsSeal(name)
     if issecret(name) or type(name) ~= "string" then return false end
-    return name:find(SEAL_PATTERN) ~= nil
+    return SEAL_NAMES[name] or name:find(SEAL_PATTERN) ~= nil
+end
+
+local function LearnSealNames()
+    for _, id in ipairs(SEAL_SPELL_IDS) do
+        local name = C_Spell.GetSpellName(id)
+        if type(name) == "string" and not issecret(name) then
+            SEAL_NAMES[name] = true
+        end
+    end
 end
 
 -- warning frame
@@ -305,9 +338,15 @@ local TOGGLES = {
     { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle" },
 }
 
-local NUMBER_CMDS, TOGGLE_CMDS = {}, {}
+local SOUND_SLOTS = {
+    { key = "alertSound", cmd = "alertsound", panel = "Alert sound (no seal)",       chat = "alert sound" },
+    { key = "softSound",  cmd = "softsound",  panel = "Soft sound (other warnings)", chat = "soft sound" },
+}
+
+local NUMBER_CMDS, TOGGLE_CMDS, SOUND_CMDS = {}, {}, {}
 for _, n in ipairs(NUMBERS) do NUMBER_CMDS[n.cmd] = n end
 for _, t in ipairs(TOGGLES) do if t.cmd then TOGGLE_CMDS[t.cmd] = t end end
+for _, s in ipairs(SOUND_SLOTS) do SOUND_CMDS[s.cmd] = s end
 
 local function SetNumber(n, v)
     v = math.floor(v / n.step + 0.5) * n.step
@@ -319,6 +358,12 @@ end
 local function SetToggle(key, v)
     db[key] = v
     Update()
+end
+
+local function SetSound(key, choice)
+    db[key] = choice.key
+    PlayChoice(choice.key)   -- preview
+    RefreshOptions()
 end
 
 local function SetUnlocked(v)
@@ -376,6 +421,7 @@ local function OnCast(spellID)
     local name = C_Spell.GetSpellName(spellID)
     if not IsSeal(name) then return false end
     sealExpires = GetTime() + (db.durations[name] or DEFAULT_DURATION)
+    blind = false   -- a seen seal cast means we know the seal again
     SetIcon(C_Spell.GetSpellTexture(spellID))
     return true
 end
@@ -451,12 +497,13 @@ local function BuildOptions()
         return b
     end
 
-    local DROPDOWN_LEFT_X, DROPDOWN_RIGHT_X, DROPDOWN_ROW_HEIGHT = 16, 260, 56
+    local DROPDOWN_X, DROPDOWN_COL_WIDTH, DROPDOWN_ROW_HEIGHT = 16, 244, 56
 
-    local function SoundDropdown(text, key, x)
+    local function SoundDropdown(s, x)
+        local key = s.key
         local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
         fs:SetPoint("TOPLEFT", x, y)
-        fs:SetText(text)
+        fs:SetText(s.panel)
         local dd = CreateFrame("Frame", "SealCheckDropdown" .. key, panel, "UIDropDownMenuTemplate")
         dd:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", -16, -2)
         UIDropDownMenu_SetWidth(dd, 180)
@@ -466,10 +513,8 @@ local function BuildOptions()
                 info.text = c.label
                 info.checked = db[key] == c.key
                 info.func = function()
-                    db[key] = c.key
-                    UIDropDownMenu_SetText(dd, c.label)
                     CloseDropDownMenus()
-                    PlayChoice(c.key)   -- preview
+                    SetSound(key, c)   -- refresh sets the dropdown text
                 end
                 UIDropDownMenu_AddButton(info)
             end
@@ -482,8 +527,9 @@ local function BuildOptions()
     for _, t in ipairs(TOGGLES) do Check(t) end
     y = y - 8
     -- side by side to save vertical space
-    SoundDropdown("Alert sound (no seal)", "alertSound", DROPDOWN_LEFT_X)
-    SoundDropdown("Soft sound (other warnings)", "softSound", DROPDOWN_RIGHT_X)
+    for i, s in ipairs(SOUND_SLOTS) do
+        SoundDropdown(s, DROPDOWN_X + (i - 1) * DROPDOWN_COL_WIDTH)
+    end
     y = y - DROPDOWN_ROW_HEIGHT
     for _, n in ipairs(NUMBERS) do Slider(n) end
     y = y - 8
@@ -558,6 +604,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         local _, class = UnitClass("player")
         if class ~= "PALADIN" then return end
 
+        LearnSealNames()
         SealCheckDB = SealCheckDB or {}
         db = SealCheckDB
         for k, v in pairs(defaults) do
@@ -583,6 +630,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         self:SetScript("OnUpdate", OnTick)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
+        LearnSealNames()   -- again, in case a name wasn't cached yet at login
         inCombat = InCombatLockdown()
         local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
         autoAttacking = isCurrent and isCurrent(AUTO_ATTACK_ID) and true or false
@@ -653,6 +701,7 @@ local HELP = {
     "/seal test - preview the alert",
     "/seal toggle | sound | sound2 | attack | mounted | vehicle - toggles",
     "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec>",
+    "/seal alertsound <name> | softsound <name> - pick sounds",
     "/seal reset | status",
     "/seal discord - Discord and GitHub issues",
     "/seal donate - donation links",
@@ -666,9 +715,19 @@ SlashCmdList.SEALCHECK = function(msg)
         return
     end
     local cmd, arg = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
-    local n, t = NUMBER_CMDS[cmd], TOGGLE_CMDS[cmd]
+    local n, t, snd = NUMBER_CMDS[cmd], TOGGLE_CMDS[cmd], SOUND_CMDS[cmd]
 
-    if n then
+    if snd then
+        local c = MatchChoice(arg)
+        if c then
+            SetSound(snd.key, c)
+            Print(snd.chat .. " set to " .. c.label)
+        else
+            if arg ~= "" then Print("unknown sound: " .. arg) end
+            Print(string.format("%s is %s. Usage: /seal %s <%s>",
+                snd.chat, SoundLabel(db[snd.key], defaults[snd.key]), cmd, SOUND_LABELS))
+        end
+    elseif n then
         local num = tonumber(arg)
         if num then
             SetNumber(n, num)
