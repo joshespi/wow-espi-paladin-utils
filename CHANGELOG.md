@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.8
+
+- Added: `/seal alertsound <name>` and `/seal softsound <name>` to pick sounds from chat (no name lists the choices).
+- Added: seals are recognized on non-English clients (detection uses the client's own seal names, with the English "Seal of ..." match as a fallback).
+- Changed: the download zip no longer includes the internal `docs` folder.
+- Fixed: seal warnings could stop showing for the rest of a fight after a reload or a hidden cast mid-combat; casting a seal now brings them back.
+
 ## 1.0.7
 
 - Added: Venmo and GitHub Sponsors donation links (`/seal donate` and the options panel).

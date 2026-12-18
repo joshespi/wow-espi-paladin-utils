@@ -4,6 +4,8 @@ Espi Paladin Utils is a lightweight Paladin addon that warns you when you're in 
 
 Buffs are hidden ("secret") in combat, so it tracks your seal by watching your own seal casts and the seal duration it learned out of combat. Nothing to configure to get started.
 
+Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
+
 ## Features
 - Pulsing **NO SEAL** alert with sound when you're in combat without a seal
 - Icon shows your actual last-used Seal
@@ -29,6 +31,8 @@ Buffs are hidden ("secret") in combat, so it tracks your seal by watching your o
 | `toggle` | Enable / disable the addon |
 | `sound` | Toggle the warning sound |
 | `sound2` | Toggle the soft sound for expiring / auto attack / range / facing warnings |
+| `alertsound <name>` | Pick the NO SEAL alert sound (no name lists the choices) |
+| `softsound <name>` | Pick the soft sound for the other warnings (no name lists the choices) |
 | `attack` | Toggle the "NO AUTO ATTACK" and "TOO FAR" / "FACE TARGET" warnings |
 | `mounted` / `vehicle` | Toggle hiding while mounted / in a vehicle |
 | `size <16-256>` | Icon size in pixels |
@@ -51,12 +55,11 @@ Donations are optional and appreciated.
 - [GitHub Sponsors](https://github.com/sponsors/joshespi)
 
 ## Installation
-Extract the `SealCheck` folder into your `Interface/AddOns` directory.
+Install from [CurseForge](https://www.curseforge.com/projects/1793360), or extract the `SealCheck` folder into your `Interface/AddOns` directory.
 
 ## Known limitations
 - In combat the addon can't read your buffs, so it estimates seal time from your casts. If a seal is dispelled mid-fight, SealCheck won't know until combat ends.
-- If your own spell cast is hidden from addons during a fight, or you `/reload` mid-fight, warnings are paused for the rest of that fight.
-- Seal detection currently matches English spell names ("Seal of ...").
+- If your own spell cast is hidden from addons during a fight, or you `/reload` mid-fight, warnings are paused until your next seal cast.
 
 ## License
 MIT

@@ -1,9 +1,9 @@
 ## Interface: 16001
 ## Title: Espi Paladin Utils
 ## Notes: Warns in combat when no Seal is active. /seal config for options.
-## Author: joshe
+## Author: Josh Espinoza
 ## Category: Combat
-## Version: 1.0.7
+## Version: 1.0.8
 ## IconTexture: Interface\Icons\Ability_ThunderBolt
 ## SavedVariables: SealCheckDB
 ## X-License: MIT
