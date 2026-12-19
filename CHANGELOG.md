@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- Added: optional "BIG DAM JUDGE!" shout when your Judgement crits, off by default (`/seal judge`, or the options panel). Uses `/say` in dungeons and raids and an emote in the open world, where addons can't `/say` on their own. `/seal judgecd <sec>` sets the minimum time between shouts (default 60s).
+- Added: ready-made Paladin macros on a new Macros options page, or `/seal macros`, `/seal macro list` and `/seal macro create <key>`. Heals, Cleanse and Blessings cast on your mouseover, then your target, then yourself (Blessing of Sacrifice skips yourself); Holy Shock, Judgement and Hammer of Justice are included too. Macros are named `EPU ...`, made per character by default, and the addon always asks before replacing one.
+
 ## 1.0.8
 
 - Added: `/seal alertsound <name>` and `/seal softsound <name>` to pick sounds from chat (no name lists the choices).

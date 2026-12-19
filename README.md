@@ -17,6 +17,8 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 - Pick the alert sound and the soft sound from dropdowns in the options panel (selecting one previews it)
 - Combat-start grace period so it doesn't nag while you cast your opening seal
 - Optional hiding while mounted or in a vehicle
+- Optional, off by default: say **"BIG DAM JUDGE!"** when your Judgement crits (`/say` in dungeons and raids, an emote in the open world), at most once per cooldown (default 60s)
+- One-click Paladin macros (heals, Cleanse, Blessings, Holy Shock, Judgement, Hammer of Justice). Heals, Cleanse and Blessings cast on your mouseover, then your target, then yourself (Blessing of Sacrifice skips yourself). Spell names match your client's language. Create them from the Macros options page or `/seal macro create <key>`
 - Draggable, resizable icon; options panel via `/seal config`
 - Does nothing on non-Paladin characters
 
@@ -35,6 +37,11 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 | `softsound <name>` | Pick the soft sound for the other warnings (no name lists the choices) |
 | `attack` | Toggle the "NO AUTO ATTACK" and "TOO FAR" / "FACE TARGET" warnings |
 | `mounted` / `vehicle` | Toggle hiding while mounted / in a vehicle |
+| `judge` | Toggle the "BIG DAM JUDGE!" shout on Judgement crits |
+| `judgecd <0-300>` | Minimum seconds between judge shouts (0 = every crit) |
+| `macros` | Open the Macros options page |
+| `macro list` | List the ready-made macros, and whether each is learned and created |
+| `macro create <key>` | Create one (asks before replacing one that already exists) |
 | `size <16-256>` | Icon size in pixels |
 | `warn <sec>` | Expiring-warning time (0 = off) |
 | `repeat <sec>` | Repeat the sound every N seconds (0 = off) |
@@ -43,6 +50,10 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 | `status` | Show tracked seal state and learned durations |
 | `discord` | Print the Discord and GitHub issues links |
 | `donate` | Print the Bitcoin address and the Venmo and GitHub Sponsors links |
+
+## Spec
+
+Intended behavior is written up in [docs/SPEC.md](docs/SPEC.md).
 
 ## Feedback
 Request a feature or report a bug on [Discord](https://discord.gg/6QXzmaSjW) or through [GitHub Issues](https://github.com/joshespi/espi-paladin-utils/issues).

@@ -3,6 +3,9 @@
 --   out of combat: real aura scan (also learns each seal's duration + icon)
 --   in combat:     your own seal casts + learned duration
 -- Judgement doesn't consume the seal on Forever, so it isn't tracked.
+-- Default macros live in Macros.lua; the two files share state through ns.
+
+local _, ns = ...
 
 local ADDON_TITLE = "Espi Paladin Utils"
 local SEAL_PATTERN = "^Seal of "   -- English fallback when a name isn't in SEAL_NAMES
@@ -17,6 +20,15 @@ local SEAL_SPELL_IDS = {
     20166, -- Seal of Wisdom
 }
 local SEAL_NAMES = {}
+-- Judgements that deal damage. The Classic combat log gives spellId 0, so
+-- crits are matched by these localized names (filled at login).
+local JUDGE_SPELL_IDS = {
+    20187, -- Judgement of Righteousness
+    20467, -- Judgement of Command
+}
+local JUDGE_NAMES = {}
+local JUDGE_PATTERN = "^Judgement of "   -- English fallback
+local JUDGE_MSG = "BIG DAM JUDGE!"
 local DEFAULT_DURATION = 30
 local TICK = 0.2
 local TEST_SECS = 3
@@ -46,7 +58,11 @@ local defaults = {
     grace = 1,           -- seconds after combat start before alerting
     hideMounted = true,
     hideVehicle = true,
+    judgeShout = false,  -- say JUDGE_MSG on Judgement crits
+    judgeCooldown = 60,  -- min seconds between shouts
     durations = {},      -- learned seal durations, by seal name
+    macroPerChar = true, -- default macros go in per-character slots (false = account-wide)
+    macroBlessing = 19740, -- spell ID the "blessing" macro casts (Blessing of Might)
 }
 
 local VISUALS = {
@@ -126,6 +142,7 @@ local swingFail             -- "toofar" | "facing": why the last swing couldn't 
 local swingFailUntil = 0    -- GetTime() that warning lapses unless the error repeats
 local lastSoft = 0          -- GetTime() of the last soft cue
 local noAttackSince         -- GetTime() we first saw "in combat, not swinging", nil = n/a
+local lastJudgeShout = 0    -- GetTime() of the last judge shout
 
 -- shown in the options panel; each list also backs its slash command
 local FEEDBACK_LINKS = {   -- /seal discord
@@ -144,17 +161,61 @@ local function Print(msg)
     print("|cffff5555" .. ADDON_TITLE .. "|r: " .. msg)
 end
 
+-- for Macros.lua (db is set at login, so it's handed out through a function)
+ns.Print = Print
+ns.GetDB = function() return db end
+ns.issecret = issecret
+
 local function IsSeal(name)
     if issecret(name) or type(name) ~= "string" then return false end
     return SEAL_NAMES[name] or name:find(SEAL_PATTERN) ~= nil
 end
 
-local function LearnSealNames()
-    for _, id in ipairs(SEAL_SPELL_IDS) do
+local function LearnNames(ids, into)
+    for _, id in ipairs(ids) do
         local name = C_Spell.GetSpellName(id)
         if type(name) == "string" and not issecret(name) then
-            SEAL_NAMES[name] = true
+            into[name] = true
         end
+    end
+end
+
+local function LearnSpellNames()
+    LearnNames(SEAL_SPELL_IDS, SEAL_NAMES)
+    LearnNames(JUDGE_SPELL_IDS, JUDGE_NAMES)
+end
+
+local function IsJudgement(name)
+    if issecret(name) or type(name) ~= "string" then return false end
+    return JUDGE_NAMES[name] or name:find(JUDGE_PATTERN) ~= nil
+end
+
+-- Say in instances; SAY outside them needs a keypress, so emote instead.
+local function JudgeShout()
+    local now = GetTime()
+    if now - lastJudgeShout < db.judgeCooldown then return end
+    lastJudgeShout = now
+    SendChatMessage(JUDGE_MSG, IsInInstance() and "SAY" or "EMOTE")
+end
+
+-- Combat log: shout when one of our own Judgements crits.
+-- Own frame, registered only while the shout is on: the combat log fires
+-- constantly and most users leave this off.
+local judgeFrame = CreateFrame("Frame")
+judgeFrame:SetScript("OnEvent", function()
+    local _, sub, _, src, _, _, _, _, _, _, _, _, spellName, _, _, _, _, _, _, _, crit =
+        CombatLogGetCurrentEventInfo()
+    if issecret(sub) or issecret(src) or issecret(crit) then return end
+    if sub ~= "SPELL_DAMAGE" or not crit or src ~= UnitGUID("player") then return end
+    if not IsJudgement(spellName) then return end
+    JudgeShout()
+end)
+
+local function ApplyJudgeShout()
+    if db.judgeShout then
+        judgeFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+    else
+        judgeFrame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
     end
 end
 
@@ -317,6 +378,7 @@ local refreshers = {}
 local function RefreshOptions()
     for _, r in ipairs(refreshers) do r() end
 end
+ns.RefreshOptions = RefreshOptions   -- Macros.lua calls this after creating/updating
 
 local NUMBERS = {
     { key = "size",        cmd = "size",   lo = 16, hi = 256, step = 4,   fmt = "%d px",  onChange = ApplyLayout,
@@ -327,6 +389,8 @@ local NUMBERS = {
       panel = "Repeat sound every (0 = off)", chat = "repeat sound",       unit = "s (0 = off)" },
     { key = "grace",       cmd = "grace",  lo = 0,  hi = 5,   step = 0.5, fmt = "%.1f s",
       panel = "Combat-start grace",           chat = "combat-start grace", unit = "s" },
+    { key = "judgeCooldown", cmd = "judgecd", lo = 0, hi = 300, step = 5, fmt = "%d s",
+      panel = "Judge shout cooldown",         chat = "judge shout cooldown", unit = "s" },
 }
 
 local TOGGLES = {
@@ -336,6 +400,8 @@ local TOGGLES = {
     { key = "attackAlert", panel = "Warn when not auto attacking or swings can't land", cmd = "attack", chat = "auto attack warning" },
     { key = "hideMounted", panel = "Hide while mounted",      cmd = "mounted", chat = "hide while mounted" },
     { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle" },
+    { key = "judgeShout",  panel = 'Say "' .. JUDGE_MSG .. '" on Judgement crits', cmd = "judge", chat = "judge shout",
+      onChange = ApplyJudgeShout },
 }
 
 local SOUND_SLOTS = {
@@ -343,9 +409,12 @@ local SOUND_SLOTS = {
     { key = "softSound",  cmd = "softsound",  panel = "Soft sound (other warnings)", chat = "soft sound" },
 }
 
-local NUMBER_CMDS, TOGGLE_CMDS, SOUND_CMDS = {}, {}, {}
+local NUMBER_CMDS, TOGGLE_CMDS, TOGGLE_KEYS, SOUND_CMDS = {}, {}, {}, {}
 for _, n in ipairs(NUMBERS) do NUMBER_CMDS[n.cmd] = n end
-for _, t in ipairs(TOGGLES) do if t.cmd then TOGGLE_CMDS[t.cmd] = t end end
+for _, t in ipairs(TOGGLES) do
+    TOGGLE_KEYS[t.key] = t
+    if t.cmd then TOGGLE_CMDS[t.cmd] = t end
+end
 for _, s in ipairs(SOUND_SLOTS) do SOUND_CMDS[s.cmd] = s end
 
 local function SetNumber(n, v)
@@ -357,6 +426,8 @@ end
 
 local function SetToggle(key, v)
     db[key] = v
+    local t = TOGGLE_KEYS[key]
+    if t and t.onChange then t.onChange() end
     Update()
 end
 
@@ -427,6 +498,135 @@ local function OnCast(spellID)
 end
 
 -- options panel
+
+local macroCategory         -- "Macros" subcategory (or legacy sub-panel), if registered
+local MACRO_ROW_HEIGHT = 50
+local MACRO_ROW_WIDTH = 560
+
+-- Macros get their own sub-page: the main page is already full height.
+-- parent: the Settings category (modern) or the main panel (legacy).
+local function BuildMacroOptions(parent)
+    local M = ns.Macros
+
+    local panel = CreateFrame("Frame")
+    panel.name = "Macros"
+    panel.parent = ADDON_TITLE   -- legacy InterfaceOptions nesting
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("Macros")
+
+    local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    sub:SetText("Ready-made Paladin macros. Create puts one on your cursor for an action bar.")
+
+    -- per-character checkbox
+    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", 16, -64)
+    local cbText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    cbText:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    cbText:SetText("Per-character macros")
+    cb:SetHitRectInsets(0, -(cbText:GetStringWidth() + 4), 0, 0)
+    cb:SetScript("OnClick", function(self)
+        SetToggle("macroPerChar", self:GetChecked() and true or false)
+    end)
+    refreshers[#refreshers + 1] = function() cb:SetChecked(db.macroPerChar) end
+
+    -- blessing dropdown, to the right of the checkbox
+    local ddLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    ddLabel:SetPoint("TOPLEFT", 260, -60)
+    ddLabel:SetText('"Blessing" macro casts')
+    local function BlessingLabel(id) return M.SpellName(id) or ("spell " .. id) end
+    local dd = CreateFrame("Frame", "SealCheckDropdownMacroBlessing", panel, "UIDropDownMenuTemplate")
+    dd:SetPoint("TOPLEFT", ddLabel, "BOTTOMLEFT", -16, -2)
+    UIDropDownMenu_SetWidth(dd, 180)
+    UIDropDownMenu_Initialize(dd, function()
+        local current = M.CurrentBlessing()
+        for _, id in ipairs(M.blessings) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = BlessingLabel(id)
+            info.checked = current == id
+            info.func = function()
+                CloseDropDownMenus()
+                M.SetBlessing(id)
+            end
+            UIDropDownMenu_AddButton(info)
+        end
+    end)
+    refreshers[#refreshers + 1] = function()
+        UIDropDownMenu_SetText(dd, BlessingLabel(M.CurrentBlessing()))
+    end
+
+    -- template rows in a scroll frame
+    local scroll = CreateFrame("ScrollFrame", "SealCheckMacroScroll", panel, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 16, -120)
+    scroll:SetPoint("BOTTOMRIGHT", -32, 16)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(MACRO_ROW_WIDTH, #M.templates * MACRO_ROW_HEIGHT)
+    scroll:SetScrollChild(content)
+
+    for i, t in ipairs(M.templates) do
+        local row = CreateFrame("Frame", nil, content)
+        row:SetSize(MACRO_ROW_WIDTH, MACRO_ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * MACRO_ROW_HEIGHT)
+
+        local ic = row:CreateTexture(nil, "ARTWORK")
+        ic:SetSize(32, 32)
+        ic:SetPoint("TOPLEFT", 0, -2)
+
+        local btn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        btn:SetSize(90, 22)
+        btn:SetPoint("TOPRIGHT", 0, -2)
+        btn:SetScript("OnClick", function() M.Create(t.key) end)
+
+        local nameFs = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        nameFs:SetPoint("TOPLEFT", ic, "TOPRIGHT", 8, 0)
+        nameFs:SetJustifyH("LEFT")
+
+        local descFs = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        descFs:SetPoint("LEFT", nameFs, "RIGHT", 8, 0)
+        descFs:SetPoint("RIGHT", btn, "LEFT", -8, 0)
+        descFs:SetJustifyH("LEFT")
+        descFs:SetWordWrap(false)
+
+        local prevFs = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        prevFs:SetPoint("TOPLEFT", nameFs, "BOTTOMLEFT", 0, -4)
+        prevFs:SetPoint("RIGHT", btn, "LEFT", -8, 0)
+        prevFs:SetJustifyH("LEFT")
+
+        refreshers[#refreshers + 1] = function()
+            local info = M.Info(t)
+            ic:SetTexture(info.icon or FALLBACK_ICON)
+            ic:SetDesaturated(not info.learned)
+            nameFs:SetText(t.name .. " - " .. (info.spellName or "?"))
+            if info.learned then
+                nameFs:SetTextColor(1, 0.82, 0)
+                descFs:SetText(t.desc)
+            else
+                nameFs:SetTextColor(0.5, 0.5, 0.5)
+                descFs:SetText("Not learned yet")
+            end
+            prevFs:SetText(info.body and (info.body:gsub("\n", "   ")) or "")
+            btn:SetText(info.exists and "Update" or "Create")
+            btn:SetEnabled(info.learned)
+        end
+    end
+
+    panel:SetScript("OnShow", RefreshOptions)
+    -- keep Create/Update labels right when macros change elsewhere (e.g. /macro);
+    -- OnShow covers changes made while the page was hidden
+    panel:RegisterEvent("UPDATE_MACROS")
+    panel:SetScript("OnEvent", function(self)
+        if self:IsVisible() then RefreshOptions() end
+    end)
+
+    if Settings and Settings.RegisterCanvasLayoutSubcategory and type(parent) == "table" and parent.GetID then
+        macroCategory = Settings.RegisterCanvasLayoutSubcategory(parent, panel, panel.name)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(panel)
+        macroCategory = panel
+    end
+end
 
 local function BuildOptions()
     local panel = CreateFrame("Frame")
@@ -567,23 +767,49 @@ local function BuildOptions()
 
     panel:SetScript("OnShow", RefreshOptions)
 
+    -- the Macros page is optional: a failure there mustn't cost the main panel
+    local function AddMacroPage(parent)
+        local ok, err = pcall(BuildMacroOptions, parent)
+        if not ok then Print("macro options failed: " .. tostring(err)) end
+    end
+
     if Settings and Settings.RegisterCanvasLayoutCategory then
         category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+        AddMacroPage(category)
         Settings.RegisterAddOnCategory(category)
     elseif InterfaceOptions_AddCategory then
         InterfaceOptions_AddCategory(panel)
         category = panel
+        AddMacroPage(panel)
+    end
+end
+
+local function OpenCategory(cat)
+    if Settings and Settings.OpenToCategory and cat.GetID then
+        Settings.OpenToCategory(cat:GetID())
+    elseif InterfaceOptionsFrame_OpenToCategory then
+        -- called twice: the first call on a fresh UI can land on the wrong page
+        InterfaceOptionsFrame_OpenToCategory(cat)
+        InterfaceOptionsFrame_OpenToCategory(cat)
     end
 end
 
 local function OpenOptions()
     if not category then
         Print("options panel unavailable")
-    elseif Settings and Settings.OpenToCategory and category.GetID then
-        Settings.OpenToCategory(category:GetID())
-    elseif InterfaceOptionsFrame_OpenToCategory then
-        InterfaceOptionsFrame_OpenToCategory(category)
-        InterfaceOptionsFrame_OpenToCategory(category)
+    else
+        OpenCategory(category)
+    end
+end
+
+local function OpenMacroOptions()
+    if macroCategory then
+        OpenCategory(macroCategory)
+    elseif category then
+        OpenCategory(category)
+        Print("macro page unavailable; use /seal macro list and /seal macro create <key>")
+    else
+        Print("options panel unavailable; use /seal macro list and /seal macro create <key>")
     end
 end
 
@@ -604,7 +830,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         local _, class = UnitClass("player")
         if class ~= "PALADIN" then return end
 
-        LearnSealNames()
+        LearnSpellNames()
         SealCheckDB = SealCheckDB or {}
         db = SealCheckDB
         for k, v in pairs(defaults) do
@@ -613,6 +839,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
             end
         end
         ApplyLayout()
+        ApplyJudgeShout()
 
         local ok, err = pcall(BuildOptions)
         if not ok then Print("options panel failed: " .. tostring(err)) end
@@ -630,7 +857,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         self:SetScript("OnUpdate", OnTick)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
-        LearnSealNames()   -- again, in case a name wasn't cached yet at login
+        LearnSpellNames()   -- again, in case a name wasn't cached yet at login
         inCombat = InCombatLockdown()
         local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
         autoAttacking = isCurrent and isCurrent(AUTO_ATTACK_ID) and true or false
@@ -699,10 +926,12 @@ local HELP = {
     "/seal config - open options panel",
     "/seal unlock | lock - move the icon",
     "/seal test - preview the alert",
-    "/seal toggle | sound | sound2 | attack | mounted | vehicle - toggles",
-    "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec>",
+    "/seal toggle | sound | sound2 | attack | mounted | vehicle | judge - toggles",
+    "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec> | judgecd <sec>",
     "/seal alertsound <name> | softsound <name> - pick sounds",
     "/seal reset | status",
+    "/seal macros - open the macro options",
+    "/seal macro list | create <key> - default Paladin macros",
     "/seal discord - Discord and GitHub issues",
     "/seal donate - donation links",
 }
@@ -756,6 +985,17 @@ SlashCmdList.SEALCHECK = function(msg)
     elseif cmd == "test" then
         StartTest()
         Print(string.format("previewing alert for %ds", TEST_SECS))
+    elseif cmd == "macros" then
+        OpenMacroOptions()
+    elseif cmd == "macro" then
+        local sub, key = arg:match("^(%S*)%s*(.-)$")
+        if sub == "list" then
+            ns.Macros.List()
+        elseif sub == "create" and key ~= "" then
+            ns.Macros.Create(key)
+        else
+            Print("Usage: /seal macro list | /seal macro create <key>")
+        end
     elseif cmd == "discord" then
         PrintLinks(FEEDBACK_LINKS)
     elseif cmd == "donate" then
@@ -771,6 +1011,7 @@ SlashCmdList.SEALCHECK = function(msg)
             or "expired"
         Print("v" .. VERSION .. " " .. OnOff(db.enabled))
         Print("seal: " .. s .. (blind and ", blind this fight" or ""))
+        Print(string.format("judge shout: %s, %ds cooldown", OnOff(db.judgeShout), db.judgeCooldown))
         for name, dur in pairs(db.durations) do
             Print(string.format("  %s = %ds", name, dur))
         end

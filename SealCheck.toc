@@ -1,9 +1,9 @@
 ## Interface: 16001
 ## Title: Espi Paladin Utils
-## Notes: Warns in combat when no Seal is active. /seal config for options.
+## Notes: Warns in combat when no Seal is active, and makes handy Paladin macros. /seal config for options.
 ## Author: Josh Espinoza
 ## Category: Combat
-## Version: 1.0.8
+## Version: 1.1.0
 ## IconTexture: Interface\Icons\Ability_ThunderBolt
 ## SavedVariables: SealCheckDB
 ## X-License: MIT
@@ -12,3 +12,4 @@
 ## X-Curse-Project-ID: 1793360
 
 SealCheck.lua
+Macros.lua
