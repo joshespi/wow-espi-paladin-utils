@@ -29,6 +29,13 @@ local JUDGE_SPELL_IDS = {
 local JUDGE_NAMES = {}
 local JUDGE_PATTERN = "^Judgement of "   -- English fallback
 local JUDGE_MSG = "BIG DAM JUDGE!"
+local DI_SPELL_IDS = {
+    19752, -- Divine Intervention
+}
+local DI_NAMES = {}
+local DI_PATTERN = "^Divine Intervention$"   -- English fallback
+local DI_MSG = "Divine Intervention on %s! You're the chosen one. Hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D"
+local DI_MSG_NONAME = "Divine Intervention is out! Whoever got it: hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D"
 local DEFAULT_DURATION = 30
 local TICK = 0.2
 local TEST_SECS = 3
@@ -60,6 +67,7 @@ local defaults = {
     hideVehicle = true,
     judgeShout = false,  -- say JUDGE_MSG on Judgement crits
     judgeCooldown = 60,  -- min seconds between shouts
+    diAnnounce = false,  -- announce Divine Intervention to group chat
     durations = {},      -- learned seal durations, by seal name
     macroPerChar = true, -- default macros go in per-character slots (false = account-wide)
     macroBlessing = 19740, -- spell ID the "blessing" macro casts (Blessing of Might)
@@ -166,10 +174,13 @@ ns.Print = Print
 ns.GetDB = function() return db end
 ns.issecret = issecret
 
-local function IsSeal(name)
+-- name is a known localized spell name, or matches the English fallback pattern.
+local function MatchesSpell(name, names, pattern)
     if issecret(name) or type(name) ~= "string" then return false end
-    return SEAL_NAMES[name] or name:find(SEAL_PATTERN) ~= nil
+    return names[name] or name:find(pattern) ~= nil
 end
+
+local function IsSeal(name) return MatchesSpell(name, SEAL_NAMES, SEAL_PATTERN) end
 
 local function LearnNames(ids, into)
     for _, id in ipairs(ids) do
@@ -183,12 +194,10 @@ end
 local function LearnSpellNames()
     LearnNames(SEAL_SPELL_IDS, SEAL_NAMES)
     LearnNames(JUDGE_SPELL_IDS, JUDGE_NAMES)
+    LearnNames(DI_SPELL_IDS, DI_NAMES)
 end
 
-local function IsJudgement(name)
-    if issecret(name) or type(name) ~= "string" then return false end
-    return JUDGE_NAMES[name] or name:find(JUDGE_PATTERN) ~= nil
-end
+local function IsJudgement(name) return MatchesSpell(name, JUDGE_NAMES, JUDGE_PATTERN) end
 
 -- Say in instances; SAY outside them needs a keypress, so emote instead.
 local function JudgeShout()
@@ -198,24 +207,43 @@ local function JudgeShout()
     SendChatMessage(JUDGE_MSG, IsInInstance() and "SAY" or "EMOTE")
 end
 
--- Combat log: shout when one of our own Judgements crits.
--- Own frame, registered only while the shout is on: the combat log fires
--- constantly and most users leave this off.
-local judgeFrame = CreateFrame("Frame")
-judgeFrame:SetScript("OnEvent", function()
-    local _, sub, _, src, _, _, _, _, _, _, _, _, spellName, _, _, _, _, _, _, _, crit =
+local function IsDivineIntervention(name) return MatchesSpell(name, DI_NAMES, DI_PATTERN) end
+
+-- Group channels don't need a hardware event, unlike SAY outside instances.
+local function DIAnnounce(destName)
+    local channel = IsInRaid() and "RAID" or IsInGroup() and "PARTY"
+    if not channel then return end
+    local named = type(destName) == "string" and not issecret(destName) and destName ~= ""
+    SendChatMessage(named and DI_MSG:format(destName) or DI_MSG_NONAME, channel)
+end
+
+-- Combat log: shout when one of our own Judgements crits, announce our Divine Intervention casts.
+-- Own frame, registered only while the judge shout or DI announce is on: the
+-- combat log fires constantly and most users leave these off.
+-- Cheap sub-event and setting checks run first; most events stop there.
+local combatLogFrame = CreateFrame("Frame")
+local playerGUID   -- set by ApplyCombatLog, before the frame can see any event
+combatLogFrame:SetScript("OnEvent", function()
+    local _, sub, _, src, _, _, _, _, destName, _, _, _, spellName, _, _, _, _, _, _, _, crit =
         CombatLogGetCurrentEventInfo()
-    if issecret(sub) or issecret(src) or issecret(crit) then return end
-    if sub ~= "SPELL_DAMAGE" or not crit or src ~= UnitGUID("player") then return end
-    if not IsJudgement(spellName) then return end
-    JudgeShout()
+    if issecret(sub) then return end
+    local judge = sub == "SPELL_DAMAGE" and db.judgeShout
+    local di = sub == "SPELL_CAST_SUCCESS" and db.diAnnounce
+    if not (judge or di) then return end
+    if issecret(src) or src ~= playerGUID then return end
+    if judge then
+        if not issecret(crit) and crit and IsJudgement(spellName) then JudgeShout() end
+    elseif IsDivineIntervention(spellName) then
+        DIAnnounce(destName)
+    end
 end)
 
-local function ApplyJudgeShout()
-    if db.judgeShout then
-        judgeFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+local function ApplyCombatLog()
+    playerGUID = UnitGUID("player")
+    if db.judgeShout or db.diAnnounce then
+        combatLogFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
     else
-        judgeFrame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+        combatLogFrame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
     end
 end
 
@@ -401,7 +429,9 @@ local TOGGLES = {
     { key = "hideMounted", panel = "Hide while mounted",      cmd = "mounted", chat = "hide while mounted" },
     { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle" },
     { key = "judgeShout",  panel = 'Say "' .. JUDGE_MSG .. '" on Judgement crits', cmd = "judge", chat = "judge shout",
-      onChange = ApplyJudgeShout },
+      onChange = ApplyCombatLog },
+    { key = "diAnnounce",  panel = "Announce Divine Intervention to your group", cmd = "di", chat = "divine intervention announce",
+      onChange = ApplyCombatLog },
 }
 
 local SOUND_SLOTS = {
@@ -457,12 +487,16 @@ local function ResetLayout()
 end
 
 -- Only trusted out of combat. Bails without touching state if anything is secret.
+-- Auras can stay secret past combat lockdown (e.g. just after a fight); reading
+-- one then is an error, not a secret value, so check first and pcall the read.
 local function ScanAuras()
     if inCombat or InCombatLockdown() then return end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
     local expires = 0
     local i = 1
     while true do
-        local aura = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+        if not ok then return end
         if aura == nil then break end
         if issecret(aura) or issecret(aura.name) then return end
         if IsSeal(aura.name) then
@@ -499,6 +533,50 @@ end
 
 -- options panel
 
+-- Shared widgets for both option pages. Each registers its own refresher.
+
+-- Checkbox with a clickable label at (x, y). Returns the CheckButton.
+-- isChecked(): current state. onToggle(value): called with the new boolean.
+local function MakeCheckbox(panel, x, y, label, isChecked, onToggle)
+    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", x, y)
+    local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    fs:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    fs:SetText(label)
+    cb:SetHitRectInsets(0, -(fs:GetStringWidth() + 4), 0, 0)  -- label clickable too (after SetText: needs the width)
+    cb:SetScript("OnClick", function(self)
+        onToggle(self:GetChecked() and true or false)
+    end)
+    refreshers[#refreshers + 1] = function() cb:SetChecked(isChecked()) end
+    return cb
+end
+
+-- Labelled dropdown with its label at (x, y); the dropdown hangs below it.
+-- choiceText(c): menu entry text. isChecked(c): is this the current choice.
+-- onPick(c): called after the menu closes. getText(): the closed dropdown's text.
+local function MakeDropdown(panel, frameName, x, y, label, choices, choiceText, isChecked, onPick, getText)
+    local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    fs:SetPoint("TOPLEFT", x, y)
+    fs:SetText(label)
+    local dd = CreateFrame("Frame", frameName, panel, "UIDropDownMenuTemplate")
+    dd:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", -16, -2)
+    UIDropDownMenu_SetWidth(dd, 180)
+    UIDropDownMenu_Initialize(dd, function()
+        for _, c in ipairs(choices) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = choiceText(c)
+            info.checked = isChecked(c)
+            info.func = function()
+                CloseDropDownMenus()
+                onPick(c)
+            end
+            UIDropDownMenu_AddButton(info)
+        end
+    end)
+    refreshers[#refreshers + 1] = function() UIDropDownMenu_SetText(dd, getText()) end
+    return dd
+end
+
 local macroCategory         -- "Macros" subcategory (or legacy sub-panel), if registered
 local MACRO_ROW_HEIGHT = 50
 local MACRO_ROW_WIDTH = 560
@@ -521,41 +599,17 @@ local function BuildMacroOptions(parent)
     sub:SetText("Ready-made Paladin macros. Create puts one on your cursor for an action bar.")
 
     -- per-character checkbox
-    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-    cb:SetPoint("TOPLEFT", 16, -64)
-    local cbText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    cbText:SetPoint("LEFT", cb, "RIGHT", 4, 0)
-    cbText:SetText("Per-character macros")
-    cb:SetHitRectInsets(0, -(cbText:GetStringWidth() + 4), 0, 0)
-    cb:SetScript("OnClick", function(self)
-        SetToggle("macroPerChar", self:GetChecked() and true or false)
-    end)
-    refreshers[#refreshers + 1] = function() cb:SetChecked(db.macroPerChar) end
+    MakeCheckbox(panel, 16, -64, "Per-character macros",
+        function() return db.macroPerChar end,
+        function(v) SetToggle("macroPerChar", v) end)
 
     -- blessing dropdown, to the right of the checkbox
-    local ddLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    ddLabel:SetPoint("TOPLEFT", 260, -60)
-    ddLabel:SetText('"Blessing" macro casts')
     local function BlessingLabel(id) return M.SpellName(id) or ("spell " .. id) end
-    local dd = CreateFrame("Frame", "SealCheckDropdownMacroBlessing", panel, "UIDropDownMenuTemplate")
-    dd:SetPoint("TOPLEFT", ddLabel, "BOTTOMLEFT", -16, -2)
-    UIDropDownMenu_SetWidth(dd, 180)
-    UIDropDownMenu_Initialize(dd, function()
-        local current = M.CurrentBlessing()
-        for _, id in ipairs(M.blessings) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = BlessingLabel(id)
-            info.checked = current == id
-            info.func = function()
-                CloseDropDownMenus()
-                M.SetBlessing(id)
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
-    refreshers[#refreshers + 1] = function()
-        UIDropDownMenu_SetText(dd, BlessingLabel(M.CurrentBlessing()))
-    end
+    MakeDropdown(panel, "SealCheckDropdownMacroBlessing", 260, -60, '"Blessing" macro casts',
+        M.blessings, BlessingLabel,
+        function(id) return M.CurrentBlessing() == id end,
+        function(id) M.SetBlessing(id) end,
+        function() return BlessingLabel(M.CurrentBlessing()) end)
 
     -- template rows in a scroll frame
     local scroll = CreateFrame("ScrollFrame", "SealCheckMacroScroll", panel, "UIPanelScrollFrameTemplate")
@@ -643,16 +697,9 @@ local function BuildOptions()
     local y = -80
 
     local function Check(t)
-        local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-        cb:SetPoint("TOPLEFT", 16, y)
-        local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        fs:SetPoint("LEFT", cb, "RIGHT", 4, 0)
-        fs:SetText(t.panel)
-        cb:SetHitRectInsets(0, -(fs:GetStringWidth() + 4), 0, 0)  -- label clickable too
-        cb:SetScript("OnClick", function(self)
-            SetToggle(t.key, self:GetChecked() and true or false)
-        end)
-        refreshers[#refreshers + 1] = function() cb:SetChecked(db[t.key]) end
+        MakeCheckbox(panel, 16, y, t.panel,
+            function() return db[t.key] end,
+            function(v) SetToggle(t.key, v) end)
         y = y - 28
     end
 
@@ -701,27 +748,12 @@ local function BuildOptions()
 
     local function SoundDropdown(s, x)
         local key = s.key
-        local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        fs:SetPoint("TOPLEFT", x, y)
-        fs:SetText(s.panel)
-        local dd = CreateFrame("Frame", "SealCheckDropdown" .. key, panel, "UIDropDownMenuTemplate")
-        dd:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", -16, -2)
-        UIDropDownMenu_SetWidth(dd, 180)
-        UIDropDownMenu_Initialize(dd, function()
-            for _, c in ipairs(SOUND_CHOICES) do
-                local info = UIDropDownMenu_CreateInfo()
-                info.text = c.label
-                info.checked = db[key] == c.key
-                info.func = function()
-                    CloseDropDownMenus()
-                    SetSound(key, c)   -- refresh sets the dropdown text
-                end
-                UIDropDownMenu_AddButton(info)
-            end
-        end)
-        refreshers[#refreshers + 1] = function()
-            UIDropDownMenu_SetText(dd, SoundLabel(db[key], defaults[key]))
-        end
+        MakeDropdown(panel, "SealCheckDropdown" .. key, x, y, s.panel,
+            SOUND_CHOICES,
+            function(c) return c.label end,
+            function(c) return db[key] == c.key end,
+            function(c) SetSound(key, c) end,   -- refresh sets the dropdown text
+            function() return SoundLabel(db[key], defaults[key]) end)
     end
 
     for _, t in ipairs(TOGGLES) do Check(t) end
@@ -839,7 +871,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
             end
         end
         ApplyLayout()
-        ApplyJudgeShout()
+        ApplyCombatLog()
 
         local ok, err = pcall(BuildOptions)
         if not ok then Print("options panel failed: " .. tostring(err)) end
@@ -926,7 +958,7 @@ local HELP = {
     "/seal config - open options panel",
     "/seal unlock | lock - move the icon",
     "/seal test - preview the alert",
-    "/seal toggle | sound | sound2 | attack | mounted | vehicle | judge - toggles",
+    "/seal toggle | sound | sound2 | attack | mounted | vehicle | judge | di - toggles",
     "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec> | judgecd <sec>",
     "/seal alertsound <name> | softsound <name> - pick sounds",
     "/seal reset | status",
@@ -1012,6 +1044,7 @@ SlashCmdList.SEALCHECK = function(msg)
         Print("v" .. VERSION .. " " .. OnOff(db.enabled))
         Print("seal: " .. s .. (blind and ", blind this fight" or ""))
         Print(string.format("judge shout: %s, %ds cooldown", OnOff(db.judgeShout), db.judgeCooldown))
+        Print("divine intervention announce: " .. OnOff(db.diAnnounce))
         for name, dur in pairs(db.durations) do
             Print(string.format("  %s = %ds", name, dur))
         end

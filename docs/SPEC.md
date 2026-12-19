@@ -4,7 +4,7 @@ This document describes the intended behavior of the addon (internally named **S
 
 ## 1. Purpose and scope
 
-Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the player, in combat, when no Seal is active. Alongside that it warns about missing or failing auto attacks, can optionally shout on Judgement crits, and can create a set of default smart-cast macros on request (section 9).
+Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the player, in combat, when no Seal is active. Alongside that it warns about missing or failing auto attacks, can optionally shout on Judgement crits, can optionally announce Divine Intervention to the group, and can create a set of default smart-cast macros on request (section 9).
 
 ### Supported client
 
@@ -22,7 +22,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 - **Client API only as available on the target client.** Newer or older API variants are used only with fallbacks, as the code does for the options panel, `UI_ERROR_MESSAGE` arguments, and `IsCurrentSpell`.
 - **No hidden buff reads in combat.** In combat, buffs and many event values are "secret". The addon must never read player auras in combat, and must treat any secret value as unusable (skip it, never error on it). Aura scanning happens only out of combat.
-- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the judge shout is on (on its own frame), so it costs nothing when the shout is off and never triggers a warning-frame update.
+- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update.
 - **Paladin only.** The class check happens at login. All state and events are set up only for Paladins.
 - **Macros are never touched in combat** and never created automatically (section 9).
 
@@ -36,7 +36,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 | `PLAYER_ENTER_COMBAT` / `PLAYER_LEAVE_COMBAT` | Auto attack on / off. Auto attack state is also read from the client on entering the world. |
 | `PLAYER_TARGET_CHANGED` | Clears any range or facing warning. |
 | `UI_ERROR_MESSAGE` | The client's "You are too far away!" and "You are facing the wrong way!" swing errors. |
-| `COMBAT_LOG_EVENT_UNFILTERED` | The player's own Judgement damage crits, for the optional shout. |
+| `COMBAT_LOG_EVENT_UNFILTERED` | The player's own Judgement damage crits, for the optional shout, and the player's own Divine Intervention casts, for the optional announce. |
 | `PLAYER_DEAD` | Forgets the tracked seal. |
 | `UPDATE_MACROS` | Refreshes the Macros options page (only while it is shown), so Create/Update labels stay right when macros change elsewhere. |
 | Mount and vehicle state, target state | Hiding, and deciding whether an auto attack is expected. |
@@ -134,6 +134,15 @@ Typed names in commands match by label or key, ignoring case, spaces, and unders
 - At most one shout per `judgeCooldown` seconds. A cooldown of 0 means every crit.
 - Secret combat log values are ignored.
 
+## 6b. Optional Divine Intervention announce
+
+- Off by default (`diAnnounce`).
+- When on, the addon reads the combat log (the same frame as the judge shout) and reacts only to a `SPELL_CAST_SUCCESS` from the **player** whose spell matches Divine Intervention by localized name (from spell ID 19752, with the English "Divine Intervention" as a fallback), since the combat log spell ID is 0 on this client. The target name is the combat log's destination name.
+- Message: `Divine Intervention on <name>! You're the chosen one. Hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D`. If the target name can't be read (secret or missing): `Divine Intervention is out! Whoever got it: hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D`.
+- Channel: raid chat when in a raid, party chat when in a party, nothing when solo. Group channels don't need a hardware keypress.
+- No cooldown setting.
+- Secret combat log values are ignored.
+
 ## 7. Settings
 
 All settings live in the saved variable `SealCheckDB`. Missing keys are filled from the defaults at login; existing values are kept. Number values set through the panel or commands are rounded to the step and clamped to the range. Every change goes through one path, so the panel and the slash commands stay in sync and the icon updates immediately.
@@ -149,6 +158,7 @@ All settings live in the saved variable `SealCheckDB`. Missing keys are filled f
 | `hideMounted` | `true` | "Hide while mounted" | `/seal mounted` |
 | `hideVehicle` | `true` | "Hide while in a vehicle" | `/seal vehicle` |
 | `judgeShout` | `false` | `Say "BIG DAM JUDGE!" on Judgement crits` | `/seal judge` |
+| `diAnnounce` | `false` | "Announce Divine Intervention to your group" | `/seal di` |
 
 ### Numbers
 
@@ -202,11 +212,11 @@ The options panel shows copyable feedback and donation links, and `/seal discord
 | `config` (or `options`) | Open the options panel. |
 | `unlock` / `lock` | Allow / stop moving the icon. |
 | `test` | Preview the NO SEAL alert for 3 seconds. |
-| `toggle`, `sound`, `sound2`, `attack`, `mounted`, `vehicle`, `judge` | Flip the matching toggle and print its new state. |
+| `toggle`, `sound`, `sound2`, `attack`, `mounted`, `vehicle`, `judge`, `di` | Flip the matching toggle and print its new state. |
 | `size`, `warn`, `repeat`, `grace`, `judgecd` `<n>` | Set the matching number (clamped); no valid number prints the current value and usage. |
 | `alertsound`, `softsound` `<name>` | Set the matching sound (and preview it). |
 | `reset` | Reset position and size. |
-| `status` | Print version, enabled state, tracked seal state (none / no expiry / estimated time left / expired, plus "blind this fight"), judge shout state, and every learned duration. |
+| `status` | Print version, enabled state, tracked seal state (none / no expiry / estimated time left / expired, plus "blind this fight"), judge shout state, Divine Intervention announce state, and every learned duration. |
 | `discord`, `donate` | Print the feedback / donation links. |
 | `macros` | Open the Macros options page. |
 | `macro list` | Print the macro templates and whether each is learned / created. |

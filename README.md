@@ -18,6 +18,7 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 - Combat-start grace period so it doesn't nag while you cast your opening seal
 - Optional hiding while mounted or in a vehicle
 - Optional, off by default: say **"BIG DAM JUDGE!"** when your Judgement crits (`/say` in dungeons and raids, an emote in the open world), at most once per cooldown (default 60s)
+- Optional, off by default: announce **Divine Intervention** to your group when you cast it, naming the target (raid chat in a raid, party chat in a party, nothing when solo)
 - One-click Paladin macros (heals, Cleanse, Blessings, Holy Shock, Judgement, Hammer of Justice). Heals, Cleanse and Blessings cast on your mouseover, then your target, then yourself (Blessing of Sacrifice skips yourself). Spell names match your client's language. Create them from the Macros options page or `/seal macro create <key>`
 - Draggable, resizable icon; options panel via `/seal config`
 - Does nothing on non-Paladin characters
@@ -39,6 +40,7 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 | `mounted` / `vehicle` | Toggle hiding while mounted / in a vehicle |
 | `judge` | Toggle the "BIG DAM JUDGE!" shout on Judgement crits |
 | `judgecd <0-300>` | Minimum seconds between judge shouts (0 = every crit) |
+| `di` | Toggle the Divine Intervention group announce |
 | `macros` | Open the Macros options page |
 | `macro list` | List the ready-made macros, and whether each is learned and created |
 | `macro create <key>` | Create one (asks before replacing one that already exists) |

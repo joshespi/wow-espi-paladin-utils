@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added: optional Divine Intervention announce, off by default (`/seal di`, or the options panel). Posts to raid chat in a raid or party chat in a party, naming the target.
+- Fixed: "SealCheck has been blocked from an action" popup and Lua errors when buffs stayed hidden after combat. The addon now waits for them instead of reading them too early.
+
 ## 1.1.0
 
 - Added: optional "BIG DAM JUDGE!" shout when your Judgement crits, off by default (`/seal judge`, or the options panel). Uses `/say` in dungeons and raids and an emote in the open world, where addons can't `/say` on their own. `/seal judgecd <sec>` sets the minimum time between shouts (default 60s).
