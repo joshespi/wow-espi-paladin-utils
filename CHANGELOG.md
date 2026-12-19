@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 - Added: optional Divine Intervention announce, off by default (`/seal di`, or the options panel). Posts to raid chat in a raid or party chat in a party, naming the target.
 - Fixed: "SealCheck has been blocked from an action" popup and Lua errors when buffs stayed hidden after combat. The addon now waits for them instead of reading them too early.
