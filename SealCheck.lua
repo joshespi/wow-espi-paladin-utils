@@ -71,6 +71,15 @@ local defaults = {
     durations = {},      -- learned seal durations, by seal name
     macroPerChar = true, -- default macros go in per-character slots (false = account-wide)
     macroBlessing = 19740, -- spell ID the "blessing" macro casts (Blessing of Might)
+    auraWatch = true,      -- warn when another Paladin in your party runs the same aura
+    auraAnnounce = "self", -- also tell the group about a duplicate: "self" | "party" | "say"
+}
+
+-- Choices for auraAnnounce. The local warning always shows; these add a group message.
+local AURA_ANNOUNCE = {
+    { key = "self",  label = "Only me" },
+    { key = "party", label = "Party chat" },
+    { key = "say",   label = "Say" },   -- instances only; see the dropdown tooltip
 }
 
 local VISUALS = {
@@ -107,15 +116,20 @@ for _, c in ipairs({
 end
 local SOUND_LABELS = table.concat(soundLabels, " | ")   -- "Raid Warning | Map Ping | ...", for slash usage text
 
-local function FindChoice(key)
-    for _, c in ipairs(SOUND_CHOICES) do
+-- The entry of choices ({ key, label } entries) with this exact key, or nil.
+local function FindChoice(key, choices)
+    for _, c in ipairs(choices) do
         if c.key == key then return c end
     end
 end
 
+local function FindAnnounce(key)
+    return FindChoice(key, AURA_ANNOUNCE) or AURA_ANNOUNCE[1]   -- unknown value acts as "Only me"
+end
+
 -- Unknown/missing key falls back to the per-setting default (fallbackKey).
 local function SoundLabel(key, fallbackKey)
-    local c = FindChoice(key) or FindChoice(fallbackKey)
+    local c = FindChoice(key, SOUND_CHOICES) or FindChoice(fallbackKey, SOUND_CHOICES)
     return c and c.label or "Default"
 end
 
@@ -124,12 +138,13 @@ local function PlayChoice(key, fallbackKey)
     if id then PlaySound(id, "Master") end
 end
 
--- Matches typed text to a choice by label or SOUNDKIT key, ignoring case, spaces, underscores.
+-- Matches typed text to one of choices ({ key, label } entries) by label or key,
+-- ignoring case, spaces, underscores.
 local function Squash(s) return (s:lower():gsub("[%s_]", "")) end
-local function MatchChoice(text)
+local function MatchChoice(text, choices)
     local want = Squash(text)
     if want == "" then return nil end
-    for _, c in ipairs(SOUND_CHOICES) do
+    for _, c in ipairs(choices) do
         if Squash(c.label) == want or Squash(c.key) == want then return c end
     end
 end
@@ -173,6 +188,15 @@ end
 ns.Print = Print
 ns.GetDB = function() return db end
 ns.issecret = issecret
+
+-- The soft cue, throttled; also used by AuraWatch.lua.
+local function PlaySoftSound()
+    local now = GetTime()
+    if not db.soundOther or now - lastSoft < SOFT_COOLDOWN then return end
+    PlayChoice(db.softSound, defaults.softSound)
+    lastSoft = now
+end
+ns.PlaySoftSound = PlaySoftSound
 
 -- name is a known localized spell name, or matches the English fallback pattern.
 local function MatchesSpell(name, names, pattern)
@@ -386,10 +410,8 @@ local function Update()
             PlayChoice(db.alertSound, defaults.alertSound)
             lastPing = now
         end
-    elseif state and state ~= "unlock" and state ~= visual and db.soundOther
-        and now - lastSoft >= SOFT_COOLDOWN then
-        PlayChoice(db.softSound, defaults.softSound)
-        lastSoft = now
+    elseif state and state ~= "unlock" and state ~= visual then
+        PlaySoftSound()
     end
 
     -- countdown on the icon while the seal is about to drop
@@ -426,8 +448,11 @@ local NUMBERS = {
       panel = "Judge shout cooldown",         chat = "judge shout cooldown", unit = "s" },
 }
 
+-- AuraWatch.lua loads after this file, so look it up when called.
+local function ApplyAuraWatch() ns.AuraWatch.Apply() end
+
 local TOGGLES = {
-    { key = "enabled",     panel = "Enable " .. ADDON_TITLE },
+    { key = "enabled",     panel = "Enable " .. ADDON_TITLE, onChange = ApplyAuraWatch },
     { key = "sound",       panel = "Play warning sound",      cmd = "sound",   chat = "sound" },
     { key = "soundOther",  panel = "Soft sound for other warnings", cmd = "sound2", chat = "soft warning sound" },
     { key = "attackAlert", panel = "Warn when not auto attacking or swings can't land", cmd = "attack", chat = "auto attack warning" },
@@ -437,6 +462,9 @@ local TOGGLES = {
       onChange = ApplyCombatLog },
     { key = "diAnnounce",  panel = "Announce Divine Intervention to your group", cmd = "di", chat = "divine intervention announce",
       onChange = ApplyCombatLog },
+    -- no cmd: /seal auras also has subcommands, so the slash handler toggles it
+    { key = "auraWatch",   panel = "Warn when another Paladin in your party runs the same aura", chat = "aura watch",
+      onChange = ApplyAuraWatch },
 }
 
 local SOUND_SLOTS = {
@@ -469,6 +497,11 @@ end
 local function SetSound(key, choice)
     db[key] = choice.key
     PlayChoice(choice.key)   -- preview
+    RefreshOptions()
+end
+
+local function SetAnnounce(choice)
+    db.auraAnnounce = choice.key
     RefreshOptions()
 end
 
@@ -768,6 +801,24 @@ local function BuildOptions()
         SoundDropdown(s, DROPDOWN_X + (i - 1) * DROPDOWN_COL_WIDTH)
     end
     y = y - DROPDOWN_ROW_HEIGHT
+    -- aura watch group message, its own row
+    local announceDD = MakeDropdown(panel, "SealCheckDropdownAuraAnnounce",
+        DROPDOWN_X, y, "Also tell the group",
+        AURA_ANNOUNCE,
+        function(c) return c.label end,
+        function(c) return FindAnnounce(db.auraAnnounce).key == c.key end,
+        SetAnnounce,
+        function() return FindAnnounce(db.auraAnnounce).label end)
+    announceDD:EnableMouse(true)
+    announceDD:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Also tell the group")
+        GameTooltip:AddLine("Sends a short message for a sure double aura. The local warning always shows.", 1, 1, 1, true)
+        GameTooltip:AddLine("Say only works inside instances; outside, you just get the local warning.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    announceDD:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    y = y - DROPDOWN_ROW_HEIGHT
     for _, n in ipairs(NUMBERS) do Slider(n) end
     y = y - 8
 
@@ -895,6 +946,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_ENTERING_WORLD" then
         LearnSpellNames()   -- again, in case a name wasn't cached yet at login
         ApplyCombatLog()    -- here, not at PLAYER_LOGIN, where the client can block it
+        ns.AuraWatch.Init()   -- same: register nothing until loading is done
         inCombat = InCombatLockdown()
         local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
         autoAttacking = isCurrent and isCurrent(AUTO_ATTACK_ID) and true or false
@@ -955,6 +1007,13 @@ end)
 
 local function OnOff(v) return v and "on" or "off" end
 
+-- Slash toggle: flip, sync the panel, print the new state.
+local function FlipToggle(t)
+    SetToggle(t.key, not db[t.key])
+    RefreshOptions()
+    Print(t.chat .. " " .. OnOff(db[t.key]))
+end
+
 local function PrintLinks(links)
     for _, l in ipairs(links) do Print(l.label .. ": " .. l.text) end
 end
@@ -967,6 +1026,8 @@ local HELP = {
     "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec> | judgecd <sec>",
     "/seal alertsound <name> | softsound <name> - pick sounds",
     "/seal reset | status",
+    "/seal auras - toggle the double-aura warning",
+    "/seal auras list | announce <self|party|say> - party auras, group message",
     "/seal macros - open the macro options",
     "/seal macro list | create <key> - default Paladin macros",
     "/seal discord - Discord and GitHub issues",
@@ -984,7 +1045,7 @@ SlashCmdList.SEALCHECK = function(msg)
     local n, t, snd = NUMBER_CMDS[cmd], TOGGLE_CMDS[cmd], SOUND_CMDS[cmd]
 
     if snd then
-        local c = MatchChoice(arg)
+        local c = MatchChoice(arg, SOUND_CHOICES)
         if c then
             SetSound(snd.key, c)
             Print(snd.chat .. " set to " .. c.label)
@@ -1004,9 +1065,7 @@ SlashCmdList.SEALCHECK = function(msg)
                 n.chat, tostring(db[n.key]), n.unit, cmd, n.lo, n.hi))
         end
     elseif t then
-        SetToggle(t.key, not db[t.key])
-        RefreshOptions()
-        Print(t.chat .. " " .. OnOff(db[t.key]))
+        FlipToggle(t)
     elseif cmd == "toggle" then
         SetToggle("enabled", not db.enabled)
         RefreshOptions()
@@ -1033,6 +1092,25 @@ SlashCmdList.SEALCHECK = function(msg)
         else
             Print("Usage: /seal macro list | /seal macro create <key>")
         end
+    elseif cmd == "auras" then
+        local sub, rest = arg:match("^(%S*)%s*(.-)$")
+        if sub == "" then
+            FlipToggle(TOGGLE_KEYS.auraWatch)
+        elseif sub == "list" then
+            ns.AuraWatch.List()
+        elseif sub == "announce" then
+            local c = MatchChoice(rest, AURA_ANNOUNCE)
+            if c then
+                SetAnnounce(c)
+                Print("aura announce set to " .. c.label)
+            else
+                if rest ~= "" then Print("unknown choice: " .. rest) end
+                Print(string.format("aura announce is %s. Usage: /seal auras announce <self|party|say>",
+                    FindAnnounce(db.auraAnnounce).label))
+            end
+        else
+            Print("Usage: /seal auras | /seal auras list | /seal auras announce <self|party|say>")
+        end
     elseif cmd == "discord" then
         PrintLinks(FEEDBACK_LINKS)
     elseif cmd == "donate" then
@@ -1050,6 +1128,7 @@ SlashCmdList.SEALCHECK = function(msg)
         Print("seal: " .. s .. (blind and ", blind this fight" or ""))
         Print(string.format("judge shout: %s, %ds cooldown", OnOff(db.judgeShout), db.judgeCooldown))
         Print("divine intervention announce: " .. OnOff(db.diAnnounce))
+        Print(string.format("aura watch: %s, also tell: %s", OnOff(db.auraWatch), FindAnnounce(db.auraAnnounce).label))
         for name, dur in pairs(db.durations) do
             Print(string.format("  %s = %ds", name, dur))
         end

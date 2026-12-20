@@ -259,6 +259,7 @@ ns.Macros = {
     Info = Info,
     List = List,
     SpellName = SpellName,
+    IsKnown = IsKnown,
     CurrentBlessing = CurrentBlessing,
     SetBlessing = SetBlessing,
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Added: aura watch, on by default (`/seal auras`, or the options panel). Warns you when another Paladin in your party runs the same aura you do (chat line, soft sound and center-screen text, all just for you), and suggests free auras. Also warns locally when a Paladin's aura isn't showing and may be doubled. Out of combat only; in a raid it only looks at your own subgroup.
+- Added: optional "Also tell the group" for aura watch (`/seal auras announce <self|party|say>`), Only me by default. Sends one short message per doubled pair, at most once per 30s; Say works only inside an instance.
+- Added: `/seal auras list` shows each Paladin in your party and their aura. `/seal status` shows the aura watch state.
+
 ## 1.1.2
 
 - Fixed: "SealCheck has been blocked from an action" popup on login and `/reload`. The addon no longer touches the combat log unless the Judgement shout or Divine Intervention announce is turned on, and then only once loading has finished.
