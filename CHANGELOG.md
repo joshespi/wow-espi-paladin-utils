@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Fixed: "SealCheck has been blocked from an action" popup on login and `/reload`. The addon no longer touches the combat log unless the Judgement shout or Divine Intervention announce is turned on, and then only once loading has finished.
+
 ## 1.1.1
 
 - Added: optional Divine Intervention announce, off by default (`/seal di`, or the options panel). Posts to raid chat in a raid or party chat in a party, naming the target.

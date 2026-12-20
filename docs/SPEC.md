@@ -22,7 +22,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 - **Client API only as available on the target client.** Newer or older API variants are used only with fallbacks, as the code does for the options panel, `UI_ERROR_MESSAGE` arguments, and `IsCurrentSpell`.
 - **No hidden buff reads in combat.** In combat, buffs and many event values are "secret". The addon must never read player auras in combat, and must treat any secret value as unusable (skip it, never error on it). Aura scanning happens only out of combat.
-- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update.
+- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update. The addon registers or unregisters it only when that state actually changes, because the client can block the call at login; with both options off it never touches the combat log at all.
 - **Paladin only.** The class check happens at login. All state and events are set up only for Paladins.
 - **Macros are never touched in combat** and never created automatically (section 9).
 

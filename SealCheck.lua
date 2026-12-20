@@ -238,11 +238,16 @@ combatLogFrame:SetScript("OnEvent", function()
     end
 end)
 
+-- The client blocks (un)registering the combat log from addon code at times
+-- (e.g. on login), so only touch it when the state actually has to change:
+-- with both options off, which is the default, it's never touched.
 local function ApplyCombatLog()
     playerGUID = UnitGUID("player")
-    if db.judgeShout or db.diAnnounce then
+    local want = db.judgeShout or db.diAnnounce
+    local has = combatLogFrame:IsEventRegistered("COMBAT_LOG_EVENT_UNFILTERED")
+    if want and not has then
         combatLogFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-    else
+    elseif has and not want then
         combatLogFrame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
     end
 end
@@ -871,7 +876,6 @@ ev:SetScript("OnEvent", function(self, event, ...)
             end
         end
         ApplyLayout()
-        ApplyCombatLog()
 
         local ok, err = pcall(BuildOptions)
         if not ok then Print("options panel failed: " .. tostring(err)) end
@@ -890,6 +894,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
         LearnSpellNames()   -- again, in case a name wasn't cached yet at login
+        ApplyCombatLog()    -- here, not at PLAYER_LOGIN, where the client can block it
         inCombat = InCombatLockdown()
         local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
         autoAttacking = isCurrent and isCurrent(AUTO_ATTACK_ID) and true or false
