@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+- Added: aura watch, on by default (`/seal auras`, or the options panel). Warns you when another Paladin in your party runs the same aura you do (chat line, soft sound and center-screen text, all just for you), and suggests free auras. Also warns locally when a Paladin's aura isn't showing and may be doubled. Out of combat only; in a raid it only looks at your own subgroup.
+- Added: optional "Also tell the group" for aura watch (`/seal auras announce <self|party|say>`), Only me by default. Sends one short message per doubled pair, at most once per 30s; Say works only inside an instance.
+- Added: `/seal auras list` shows each Paladin in your party and their aura. `/seal status` shows the aura watch state.
+
+## 1.1.2
+
+- Fixed: "SealCheck has been blocked from an action" popup on login and `/reload`. The addon no longer touches the combat log unless the Judgement shout or Divine Intervention announce is turned on, and then only once loading has finished.
+
+## 1.1.1
+
+- Added: optional Divine Intervention announce, off by default (`/seal di`, or the options panel). Posts to raid chat in a raid or party chat in a party, naming the target.
+- Fixed: "SealCheck has been blocked from an action" popup and Lua errors when buffs stayed hidden after combat. The addon now waits for them instead of reading them too early.
+
 ## 1.1.0
 
 - Added: optional "BIG DAM JUDGE!" shout when your Judgement crits, off by default (`/seal judge`, or the options panel). Uses `/say` in dungeons and raids and an emote in the open world, where addons can't `/say` on their own. `/seal judgecd <sec>` sets the minimum time between shouts (default 60s).
