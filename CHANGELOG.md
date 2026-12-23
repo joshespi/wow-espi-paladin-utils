@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed: aura watch no longer warns about a Paladin who is too far away for your auras to overlap. It warns once you're back in range if you're still on the same aura.
+- Fixed: aura watch checks again when auras are briefly unreadable out of combat, instead of missing a doubled aura.
+- Fixed: a delayed group message could name the wrong aura if you had just switched.
+
 ## 1.2.0
 
 - Added: aura watch, on by default (`/seal auras`, or the options panel). Warns you when another Paladin in your party runs the same aura you do (chat line, soft sound and center-screen text, all just for you), and suggests free auras. Also warns locally when a Paladin's aura isn't showing and may be doubled. Out of combat only; in a raid it only looks at your own subgroup.

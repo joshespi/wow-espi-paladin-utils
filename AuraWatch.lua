@@ -6,7 +6,8 @@
 -- Our aura comes from the shapeshift form (stance bar); other Paladins' auras
 -- come from the sourceUnit of the aura buffs on player and party1..4.
 -- Only reads auras out of combat; any secret value aborts the scan without
--- changing state. Event driven and debounced, no ticker.
+-- changing state. Event driven and debounced; the only polling is a slow
+-- recheck while a same-aura Paladin is out of range or auras are unreadable.
 -- SealCheck.lua loads first, owns the settings, and calls Init once the
 -- player has entered the world (never for non-Paladins).
 
@@ -38,6 +39,7 @@ local UNIT_PAIRS = { { "player", "party1" }, { "party2", "party3" }, { "party4" 
 
 local DEBOUNCE = 1        -- seconds after the first trigger before scanning; later triggers fold in
 local GUESS_DELAY = 2.5   -- seconds a hidden-aura guess must hold before warning
+local SLOW_RECHECK = 5    -- seconds between scans while a same-aura Paladin is out of range or auras are unreadable
 local ANNOUNCE_GAP = 30   -- min seconds between group messages
 local CUE_COLOR = { r = 1, g = 0.5, b = 0.1 }   -- matches the soft warnings
 
@@ -192,7 +194,7 @@ end
 -- Optional group message, certain duplicates only. Party chat needs no
 -- keypress; SAY outside instances does, so there it's skipped and only the
 -- local warning shows. A message held back only by ANNOUNCE_GAP is marked
--- waiting, and Scan retries it once the gap has passed.
+-- waiting, and Scan retries it once the gap has passed and they're in range.
 local function Announce(p, id, rec, free)
     if rec.announced then return end
     local mode = ns.GetDB().auraAnnounce
@@ -242,15 +244,22 @@ end
 -- key (the warning to remember, nil = none) and since (hidden-aura guess start, nil = not guessing).
 local function Classify(p, mine, old, now)
     if not mine then return end
-    if p.aura == mine then return "dup", "dup:" .. mine end
-    if p.aura ~= nil or not p.inRange then return end
+    if p.aura ~= nil and p.aura ~= mine then return end
+    local dupKey, maybeKey = "dup:" .. mine, "maybe:" .. mine
+    if not p.inRange then
+        -- too far apart (or dead or offline) for the auras to overlap: never warn,
+        -- but remember an earlier warning so coming back doesn't repeat it
+        if old.key == dupKey or old.key == maybeKey then return nil, old.key end
+        return
+    end
+    if p.aura == mine then return "dup", dupKey end
     -- both on one aura shows a single caster, so they can look aura-less
     local since = old.since or now
     -- not settled yet: keep the old warning so a brief gap doesn't re-arm it
     if now - since < GUESS_DELAY then return nil, old.key, since end
     -- already warned for sure about this aura: the guess is nothing new
-    if old.key == "dup:" .. mine then return nil, old.key, since end
-    return "maybe", "maybe:" .. mine, since
+    if old.key == dupKey then return nil, old.key, since end
+    return "maybe", maybeKey, since
 end
 
 local Scan
@@ -276,7 +285,11 @@ Scan = function()
         return
     end
     local snap = Snapshot()
-    if not snap then return end
+    if not snap then
+        -- auras can stay secret for a moment out of combat; combat end rescans by itself
+        if not InCombat() then ScheduleRecheck(SLOW_RECHECK) end
+        return
+    end
 
     local now = GetTime()
     local nextPartners = {}
@@ -289,6 +302,10 @@ Scan = function()
             local settle = GUESS_DELAY - (now - since)
             recheckIn = math.min(recheckIn or settle, settle)
         end
+        if snap.mine and p.aura == snap.mine and not p.inRange then
+            -- walking back into range may fire no event, so look again
+            recheckIn = math.min(recheckIn or SLOW_RECHECK, SLOW_RECHECK)
+        end
         if key or since then
             -- cleared or changed pairs drop out, so the same duplicate warns and announces again if it comes back
             local same = key ~= nil and old.key == key
@@ -296,12 +313,14 @@ Scan = function()
                 announced = same and old.announced or nil,
                 waiting = same and old.waiting or nil }
             nextPartners[p.guid] = rec
+            -- key can still be for our previous aura while theirs looks hidden
+            local canAnnounce = p.inRange and key == "dup:" .. snap.mine
             if kind and old.key ~= key then
                 Warn(p, kind, snap.mine, rec, snap)
-            elseif rec.waiting then
+            elseif rec.waiting and canAnnounce then
                 Announce(p, snap.mine, rec, FreeList(snap))
             end
-            if rec.waiting then
+            if rec.waiting and canAnnounce then
                 local wait = lastAnnounce + ANNOUNCE_GAP - now + 0.1
                 recheckIn = math.min(recheckIn or wait, wait)
             end

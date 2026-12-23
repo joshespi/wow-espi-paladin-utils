@@ -160,10 +160,12 @@ Typed names in commands match by label or key, ignoring case, spaces, and unders
 ### When it runs
 
 - **Out of combat only.** It never reads auras in combat. If any aura value is secret, the scan stops without changing state.
-- Event-driven and debounced (about 1 second). No ticker. A `UNIT_AURA` that only refreshed existing buffs (nothing added or removed) is ignored.
+- Event-driven and debounced (about 1 second). No ticker, except that while a Paladin on your aura is out of range it scans again every 5 seconds, since coming back into range may fire no event. It also tries again every 5 seconds while auras are unreadable out of combat. A `UNIT_AURA` that only refreshed existing buffs (nothing added or removed) is ignored.
 - Events: `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED`. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` is on, so joining a group is noticed; the others only while `auraWatch` is on and the player is in a group. Solo it costs one rarely-firing event; switched off it costs nothing.
 
 ### Warning (local)
+
+Only for a Paladin in aura range (about 30 yards), connected and alive; farther apart the auras don't overlap, so nothing is shown or announced. Moving out of range and back does not repeat a warning, and neither does dying or disconnecting and coming back. The one exception: a "may be doubled" warning is followed by the certain one if their aura turns out to be the same as yours.
 
 Shown once for each new duplicate, and again only when the situation changes (a different partner, a different aura, or after the duplicate cleared). All three parts are local to you; nothing is sent by the local warning.
 
@@ -188,7 +190,7 @@ This is never announced to the group.
 - Only certain duplicates are announced, never the hidden-duplicate case.
 - `party` sends to the PARTY channel (also in a raid). Nothing is sent when solo.
 - `say` works only inside an instance. Outside one it falls back to the local message only, since say needs a hardware keypress there.
-- **Rate limit**: one group message per duplicate pair until it clears, and at most one per 30 seconds overall. A message held back by the 30-second gap is sent once the gap has passed, if the duplicate still holds. A message not sent because of the channel (`self`, solo, or `say` outside an instance) is not sent later.
+- **Rate limit**: one group message per duplicate pair until it clears, and at most one per 30 seconds overall. A message held back by the 30-second gap is sent once the gap has passed and the Paladin is in range, if the duplicate still holds. A message not sent because of the channel (`self`, solo, or `say` outside an instance) is not sent later.
 - The local warning always shows when `auraWatch` is on, whatever `auraAnnounce` is.
 
 ### `/seal auras list`
