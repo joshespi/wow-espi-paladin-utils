@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- Fixed: a delayed group message is no longer sent while the other Paladin's aura isn't showing, so it can't claim a doubled aura that may be gone.
+- Changed: aura watch stops rechecking an out-of-range Paladin once there is nothing left to warn or announce about them.
+
 ## 1.2.1
 
 - Fixed: aura watch no longer warns about a Paladin who is too far away for your auras to overlap. It warns once you're back in range if you're still on the same aura.
