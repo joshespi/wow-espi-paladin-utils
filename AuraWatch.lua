@@ -14,8 +14,10 @@
 
 local _, ns = ...
 
-local issecret, Print = ns.issecret, ns.Print   -- set by SealCheck.lua, which loads first
-local SpellName, IsKnown = ns.Macros.SpellName, ns.Macros.IsKnown   -- Macros.lua also loads first
+local issecret, Print, SpellName = ns.issecret, ns.Print, ns.SpellName   -- set by SealCheck.lua, which loads first
+local AurasHidden, ReadBuff = ns.AurasHidden, ns.ReadBuff
+local IsKnown, SetEvent, SendChat = ns.IsKnown, ns.SetEvent, ns.SendChat
+local InInstanceGroup = ns.InInstanceGroup
 
 -- Rank 1 IDs; aura buff names don't include the rank. Filled into the name
 -- tables at Init. Order is the order of the "free" list.
@@ -50,6 +52,7 @@ local recheckAt          -- GetTime() the next scheduled recheck runs, nil = non
 -- partner GUID -> {
 --   key       = "dup:<id>" | "maybe:<id>" already warned about, or nil
 --   since     = GetTime() their aura first looked hidden, or nil
+--   mine      = our aura at that scan; a guess made under another aura starts over
 --   announced = true once key was sent to the group
 --   waiting   = true while the group message is held back (ANNOUNCE_GAP, then until the duplicate shows in range)
 -- }
@@ -70,28 +73,19 @@ local function LearnNames()
     end
 end
 
-local function AuraName(id) return AURA_NAME[id] or ("spell " .. id) end
-local function AuraShort(id) return AURA_SHORT[id] or AuraName(id) end
-
 local function InCombat()
     return InCombatLockdown() or UnitAffectingCombat("player")
 end
 
--- Our aura from the active shapeshift form. Current clients return
--- (icon, active, castable, spellID); old ones (icon, name, active, castable).
+-- Our aura from the active shapeshift form.
 local function FormAura()
     if not GetShapeshiftForm then return nil end
     local idx = GetShapeshiftForm()
     if issecret(idx) or not idx or idx <= 0 then return nil end
-    local _, second, _, fourth = GetShapeshiftFormInfo(idx)
-    local name
-    if not issecret(fourth) and type(fourth) == "number" then
-        name = SpellName(fourth)
-    elseif not issecret(second) and type(second) == "string" then
-        name = second
-    end
-    if issecret(name) or type(name) ~= "string" then return nil end
-    return AURA_BY_NAME[name]
+    local _, _, _, spellID = GetShapeshiftFormInfo(idx)   -- icon, active, castable, spellID
+    if issecret(spellID) or type(spellID) ~= "number" then return nil end
+    local name = SpellName(spellID)
+    return name and AURA_BY_NAME[name]
 end
 
 -- Aura range is 30 yd. CheckInteractDistance 4 is about 28 yd; UnitInRange
@@ -116,10 +110,9 @@ end
 local function ReadUnitAuras(unit, sources)
     local i = 1
     while true do
-        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
+        local ok, aura = ReadBuff(unit, i)
         if not ok then return false end
-        if aura == nil then return true end
-        if issecret(aura) or issecret(aura.name) then return false end
+        if not aura then return true end
         local id = AURA_BY_NAME[aura.name]
         if id then
             local src = aura.sourceUnit
@@ -134,20 +127,10 @@ local function ReadUnitAuras(unit, sources)
     end
 end
 
--- Reads the party's auras. Returns nil, touching nothing, in combat or on any
--- secret value. Otherwise { mine = id|nil, pals = {...}, running = { [id] = true } }.
-local function Snapshot()
-    if InCombat() then return nil end
-    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return nil end
-    local playerGUID = UnitGUID("player")
-    if issecret(playerGUID) then return nil end
-
-    local sources = {}
-    for _, unit in ipairs(UNITS) do
-        if UnitExists(unit) and not ReadUnitAuras(unit, sources) then return nil end
-    end
-
-    -- party1..4 are your own subgroup in a raid too, so no raid-wide scan
+-- The other Paladins in the party; nil if anything is secret. Snapshot adds
+-- each one's aura and inRange.
+-- party1..4 are your own subgroup in a raid too, so no raid-wide scan.
+local function PartyPaladins()
     local pals = {}
     for i = 1, 4 do
         local unit = "party" .. i
@@ -158,11 +141,30 @@ local function Snapshot()
                 local guid, name = UnitGUID(unit), UnitName(unit)
                 if issecret(guid) or issecret(name) then return nil end
                 if guid then
-                    pals[#pals + 1] = { unit = unit, guid = guid, name = name or "?",
-                        aura = sources[guid], inRange = InAuraRange(unit) }
+                    pals[#pals + 1] = { unit = unit, guid = guid, name = name or "?" }
                 end
             end
         end
+    end
+    return pals
+end
+
+-- Reads the party's auras and fills in aura and inRange for each of pals.
+-- Callers check InCombat() first: neither may be read in combat.
+-- Returns nil if anything is hidden or secret, otherwise
+-- { mine = id|nil, pals = pals, running = { [id] = true } }.
+local function Snapshot(pals)
+    if AurasHidden() then return nil end
+    local playerGUID = UnitGUID("player")
+    if issecret(playerGUID) then return nil end
+
+    local sources = {}
+    for _, unit in ipairs(UNITS) do
+        if UnitExists(unit) and not ReadUnitAuras(unit, sources) then return nil end
+    end
+
+    for _, p in ipairs(pals) do
+        p.aura, p.inRange = sources[p.guid], InAuraRange(p.unit)
     end
 
     local mine = FormAura() or sources[playerGUID]
@@ -177,7 +179,7 @@ local function FreeList(snap)
     local free = {}
     for _, id in ipairs(AURA_SPELL_IDS) do
         if not snap.running[id] and AURA_NAME[id] and IsKnown(id) then
-            free[#free + 1] = AuraShort(id)
+            free[#free + 1] = AURA_SHORT[id]
         end
     end
     return table.concat(free, ", ")
@@ -202,7 +204,7 @@ local function Announce(p, id, rec, free)
     local mode = ns.GetDB().auraAnnounce
     local channel
     if mode == "party" then
-        channel = IsInGroup() and "PARTY"
+        channel = InInstanceGroup() and "INSTANCE_CHAT" or IsInGroup() and "PARTY"
     elseif mode == "say" then
         channel = IsInInstance() and "SAY"
     end
@@ -215,21 +217,20 @@ local function Announce(p, id, rec, free)
         rec.waiting = true
         return
     end
-    local msg = string.format("%s and I are both on %s.", p.name, AuraName(id))
+    local msg = string.format("%s and I are both on %s.", p.name, AURA_NAME[id])
     if free ~= "" then msg = msg .. " Free: " .. free .. "." end
-    SendChatMessage(msg, channel)
+    SendChat(msg, channel)
     rec.announced, rec.waiting = true, nil
     lastAnnounce = now
 end
 
--- rec: the partner's record for this warning (Announce marks it).
-local function Warn(p, kind, id, rec, snap)
-    if kind == "dup" then
+-- id: our aura. A partner showing the same one is a sure duplicate, otherwise it's a guess.
+local function Warn(p, id, snap)
+    if p.aura == id then
         local free = FreeList(snap)
         Print(string.format("%s is doubled up with %s. One of you should switch%s.",
-            AuraName(id), p.name, free ~= "" and (" (free: " .. free .. ")") or ""))
-        Cue(string.format("DOUBLE AURA: %s (%s)", AuraShort(id), p.name))
-        Announce(p, id, rec, free)
+            AURA_NAME[id], p.name, free ~= "" and (" (free: " .. free .. ")") or ""))
+        Cue(string.format("DOUBLE AURA: %s (%s)", AURA_SHORT[id], p.name))
     else
         Print(string.format("%s's aura isn't showing; you may be running the same one.", p.name))
         Cue(string.format("AURA MAY BE DOUBLED (%s)", p.name))
@@ -241,27 +242,29 @@ local function Reset()
     partners = {}
 end
 
+local function DupKey(id) return "dup:" .. id end
+
 -- One Paladin against our aura. old is their record from the last scan.
--- Returns kind ("dup" | "maybe" | nil = nothing new to warn about),
--- key (the warning to remember, nil = none) and since (hidden-aura guess start, nil = not guessing).
+-- Returns key (the warning to remember, nil = none; one that differs from old.key is
+-- new, so warn about it) and since (hidden-aura guess start, nil = not guessing).
 local function Classify(p, mine, old, now)
     if not mine then return end
     if p.aura ~= nil and p.aura ~= mine then return end
-    local dupKey, maybeKey = "dup:" .. mine, "maybe:" .. mine
+    local dupKey, maybeKey = DupKey(mine), "maybe:" .. mine
     if not p.inRange then
         -- too far apart (or dead or offline) for the auras to overlap: never warn,
         -- but remember an earlier warning so coming back doesn't repeat it
-        if old.key == dupKey or old.key == maybeKey then return nil, old.key end
+        if old.key == dupKey or old.key == maybeKey then return old.key end
         return
     end
-    if p.aura == mine then return "dup", dupKey end
+    if p.aura == mine then return dupKey end
     -- both on one aura shows a single caster, so they can look aura-less
-    local since = old.since or now
+    local since = old.mine == mine and old.since or now
     -- not settled yet: keep the old warning so a brief gap doesn't re-arm it
-    if now - since < GUESS_DELAY then return nil, old.key, since end
+    if now - since < GUESS_DELAY then return old.key, since end
     -- already warned for sure about this aura: the guess is nothing new
-    if old.key == dupKey then return nil, old.key, since end
-    return "maybe", maybeKey, since
+    if old.key == dupKey then return old.key, since end
+    return maybeKey, since
 end
 
 local Scan
@@ -281,15 +284,21 @@ end
 
 Scan = function()
     local db = ns.GetDB()
-    if not ready or not db or not db.auraWatch or not db.enabled then return end
+    if not ready or not db.auraWatch or not db.enabled then return end
     if not IsInGroup() then
         Reset()
         return
     end
-    local snap = Snapshot()
+    if InCombat() then return end   -- combat end rescans
+    local pals = PartyPaladins()
+    -- the usual party has no other Paladin, so don't read everyone's buffs for nothing
+    if pals and #pals == 0 then
+        Reset()
+        return
+    end
+    local snap = pals and Snapshot(pals)
     if not snap then
-        -- auras can stay secret for a moment out of combat; combat end rescans by itself
-        if not InCombat() then ScheduleRecheck(SLOW_RECHECK) end
+        ScheduleRecheck(SLOW_RECHECK)   -- auras can stay secret for a moment out of combat
         return
     end
 
@@ -297,13 +306,13 @@ Scan = function()
     local nextPartners = {}
     for _, p in ipairs(snap.pals) do
         local old = partners[p.guid] or {}
-        local kind, key, since = Classify(p, snap.mine, old, now)
+        local key, since = Classify(p, snap.mine, old, now)
         if since and now - since < GUESS_DELAY then
             -- recheck when the guess settles, not a full delay from now
             ScheduleRecheck(GUESS_DELAY - (now - since))
         end
         if snap.mine and not p.inRange
-            and (old.waiting or (p.aura == snap.mine and old.key ~= "dup:" .. snap.mine)) then
+            and (old.waiting or (p.aura == snap.mine and old.key ~= DupKey(snap.mine))) then
             -- walking back into range may fire no event, so look again while
             -- there is still a warning or group message to give
             ScheduleRecheck(SLOW_RECHECK)
@@ -311,19 +320,18 @@ Scan = function()
         if key or since then
             -- cleared or changed pairs drop out, so the same duplicate warns and announces again if it comes back
             local same = key ~= nil and old.key == key
-            local rec = { key = key, since = since,
+            local rec = { key = key, since = since, mine = snap.mine,
                 announced = same and old.announced or nil,
                 waiting = same and old.waiting or nil }
             nextPartners[p.guid] = rec
+            local isNew = key ~= nil and not same
+            if isNew then Warn(p, snap.mine, snap) end
             -- key is only remembered while their aura looks hidden; announce what this scan saw
-            local canAnnounce = p.inRange and p.aura == snap.mine
-            if kind and old.key ~= key then
-                Warn(p, kind, snap.mine, rec, snap)
-            elseif rec.waiting and canAnnounce then
+            if p.inRange and p.aura == snap.mine and (isNew or rec.waiting) then
                 Announce(p, snap.mine, rec, FreeList(snap))
-            end
-            if rec.waiting and canAnnounce then
-                ScheduleRecheck(lastAnnounce + ANNOUNCE_GAP - now + 0.1)
+                if rec.waiting then
+                    ScheduleRecheck(lastAnnounce + ANNOUNCE_GAP - now + 0.1)
+                end
             end
         end
     end
@@ -337,20 +345,6 @@ local function RequestScan()
         scanPending = false
         Scan()
     end)
-end
-
--- Only touch a registration when it has to change.
-local function SetEvent(frame, event, on, ...)
-    local has = frame:IsEventRegistered(event)
-    if on and not has then
-        if select("#", ...) > 0 then
-            frame:RegisterUnitEvent(event, ...)
-        else
-            frame:RegisterEvent(event)
-        end
-    elseif has and not on then
-        frame:UnregisterEvent(event)
-    end
 end
 
 -- True when a UNIT_AURA payload says only existing auras were refreshed
@@ -382,8 +376,8 @@ end
 local function Apply()
     if not ready then return end
     local db = ns.GetDB()
-    local on = db and db.auraWatch and db.enabled and true or false   -- the master switch silences it too
-    local active = on and IsInGroup() and true or false
+    local on = db.auraWatch and db.enabled   -- the master switch silences it too
+    local active = on and IsInGroup()
     SetEvent(eventFrame, "GROUP_ROSTER_UPDATE", on)
     SetEvent(eventFrame, "UPDATE_SHAPESHIFT_FORM", active)
     SetEvent(eventFrame, "PLAYER_REGEN_ENABLED", active)
@@ -411,12 +405,13 @@ local function List()
         Print("can't read auras in combat")
         return
     end
-    local snap = Snapshot()
+    local pals = PartyPaladins()
+    local snap = pals and Snapshot(pals)
     if not snap then
         Print("auras are hidden right now; try again in a moment")
         return
     end
-    Print("your aura: " .. (snap.mine and AuraName(snap.mine) or "none"))
+    Print("your aura: " .. (snap.mine and AURA_NAME[snap.mine] or "none"))
     if not IsInGroup() then
         Print("not in a group")
         return
@@ -426,7 +421,7 @@ local function List()
         return
     end
     for _, p in ipairs(snap.pals) do
-        local s = p.aura and AuraName(p.aura) or (p.inRange and "none seen" or "out of range")
+        local s = p.aura and AURA_NAME[p.aura] or (p.inRange and "none seen" or "out of range")
         Print(string.format("  %s: %s", p.name, s))
     end
 end

@@ -14,14 +14,14 @@ local ICON = "INV_MISC_QUESTIONMARK"   -- lets #showtooltip pick the spell's ico
 local FALLBACK_MAX_ACCOUNT, FALLBACK_MAX_CHAR = 120, 18
 local POPUP = "SEALCHECK_MACRO_UPDATE"
 
-local issecret, Print = ns.issecret, ns.Print   -- set by SealCheck.lua, which loads first
+local issecret, Print, SpellName, IsKnown = ns.issecret, ns.Print, ns.SpellName, ns.IsKnown   -- set by SealCheck.lua, which loads first
 
 -- friendly: mouseover, then friendly target, then yourself
 local HELP_BODY = "#showtooltip\n/cast [@mouseover,help,nodead][help,nodead][@player] %s"
 -- friendly only, no self fallback (for spells that can't target yourself)
 local FRIEND_BODY = "#showtooltip\n/cast [@mouseover,help,nodead][help,nodead] %s"
 -- heal friends, hurt enemies
-local SHOCK_BODY = "#showtooltip\n/cast [@mouseover,help,nodead][@mouseover,harm][help,nodead][harm][@player] %s"
+local SHOCK_BODY = "#showtooltip\n/cast [@mouseover,help,nodead][@mouseover,harm,nodead][help,nodead][harm][@player] %s"
 local JUDGE_BODY = "#showtooltip\n/cast %s\n/startattack"
 local HARM_BODY = "#showtooltip\n/cast [@mouseover,harm,nodead][] %s"
 
@@ -35,8 +35,8 @@ local BLESSINGS = {
 local DEFAULT_BLESSING = BLESSINGS[1]
 
 -- spellID: rank 1 spell to cast (names don't change by rank).
--- fallbackID: cast this instead when spellID isn't known.
--- requires: rank 1 spell that must be known to offer the macro (default: spellID).
+-- fallbackID: cast this instead when spellID isn't known; learned first, so
+-- knowing it is enough to offer the macro.
 -- blessing: spell comes from db.macroBlessing.
 local TEMPLATES = {
     { key = "hl",       label = "HL",       spellID = 635,   body = HELP_BODY,  -- Holy Light
@@ -45,7 +45,7 @@ local TEMPLATES = {
       desc = "Fast heal: mouseover, target, or you" },
     { key = "loh",      label = "LoH",      spellID = 633,   body = HELP_BODY,  -- Lay on Hands
       desc = "Full heal: mouseover, target, or you" },
-    { key = "cleanse",  label = "Cleanse",  spellID = 4987,  fallbackID = 1152, requires = 1152, body = HELP_BODY,  -- Cleanse, else Purify
+    { key = "cleanse",  label = "Cleanse",  spellID = 4987,  fallbackID = 1152, body = HELP_BODY,  -- Cleanse, else Purify
       desc = "Dispel (Purify until Cleanse is learned)" },
     { key = "bop",      label = "BoP",      spellID = 1022,  body = HELP_BODY,  -- Blessing of Protection
       desc = "Physical immunity: mouseover, target, or you" },
@@ -74,22 +74,9 @@ end
 
 -- spells
 
-local function SpellName(id)
-    local name = C_Spell.GetSpellName(id)
-    if type(name) == "string" and not issecret(name) and name ~= "" then return name end
-end
-
 local function SpellIcon(id)
     local tex = C_Spell.GetSpellTexture(id)
-    if tex and not issecret(tex) then return tex end
-end
-
--- A secret answer counts as known rather than lock the user out.
-local function IsKnown(id)
-    if not id then return false end
-    local known = IsPlayerSpell(id)
-    if issecret(known) then return true end
-    return known and true or false
+    if not issecret(tex) and tex then return tex end
 end
 
 local function SetBlessing(id)
@@ -98,8 +85,7 @@ local function SetBlessing(id)
 end
 
 local function CurrentBlessing()
-    local db = ns.GetDB()
-    local id = db and db.macroBlessing
+    local id = ns.GetDB().macroBlessing
     for _, b in ipairs(BLESSINGS) do
         if b == id then return id end
     end
@@ -115,7 +101,7 @@ end
 
 -- id: SpellFor(t), when the caller already has it
 local function Learned(t, id)
-    return IsKnown(t.requires or id or SpellFor(t))
+    return IsKnown(t.fallbackID or id or SpellFor(t))
 end
 
 -- Filled macro text, or nil + reason. name: the spell name, if already looked up.
@@ -205,8 +191,7 @@ local function Create(key)
         return
     end
 
-    local db = ns.GetDB()
-    local perChar = not db or db.macroPerChar ~= false
+    local perChar = ns.GetDB().macroPerChar
     local numAccount, numChar = GetNumMacros()
     local kind, count, max, hint
     if perChar then
@@ -258,8 +243,6 @@ ns.Macros = {
     Create = Create,
     Info = Info,
     List = List,
-    SpellName = SpellName,
-    IsKnown = IsKnown,
     CurrentBlessing = CurrentBlessing,
     SetBlessing = SetBlessing,
 }

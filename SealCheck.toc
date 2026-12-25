@@ -13,4 +13,6 @@
 
 SealCheck.lua
 Macros.lua
+Shouts.lua
 AuraWatch.lua
+Options.lua

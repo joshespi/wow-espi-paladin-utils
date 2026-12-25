@@ -3,7 +3,8 @@
 --   out of combat: real aura scan (also learns each seal's duration + icon)
 --   in combat:     your own seal casts + learned duration
 -- Judgement doesn't consume the seal on Forever, so it isn't tracked.
--- Default macros live in Macros.lua; the two files share state through ns.
+-- Macros.lua, Shouts.lua, AuraWatch.lua and Options.lua load after this file and share helpers
+-- through ns. The Judgement shout and Divine Intervention announce are in Shouts.lua.
 
 local _, ns = ...
 
@@ -20,28 +21,14 @@ local SEAL_SPELL_IDS = {
     20166, -- Seal of Wisdom
 }
 local SEAL_NAMES = {}
--- Judgements that deal damage. The Classic combat log gives spellId 0, so
--- crits are matched by these localized names (filled at login).
-local JUDGE_SPELL_IDS = {
-    20187, -- Judgement of Righteousness
-    20467, -- Judgement of Command
-}
-local JUDGE_NAMES = {}
-local JUDGE_PATTERN = "^Judgement of "   -- English fallback
 local JUDGE_MSG = "BIG DAM JUDGE!"
-local DI_SPELL_IDS = {
-    19752, -- Divine Intervention
-}
-local DI_NAMES = {}
-local DI_PATTERN = "^Divine Intervention$"   -- English fallback
-local DI_MSG = "Divine Intervention on %s! You're the chosen one. Hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D"
-local DI_MSG_NONAME = "Divine Intervention is out! Whoever got it: hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D"
 local DEFAULT_DURATION = 30
 local TICK = 0.2
 local TEST_SECS = 3
 local FALLBACK_ICON = "Interface\\Icons\\Ability_ThunderBolt"
 local ATTACK_ICON = "Interface\\Icons\\Ability_MeleeDamage"
 local AUTO_ATTACK_ID = 6603
+local AURA_RETRY = 5    -- seconds between scan attempts while auras are unreadable out of combat
 local SWING_HOLD = 3    -- seconds a failed-swing warning stays up after the last error
 local NOATTACK_DELAY = 0.5  -- seconds not swinging before the cue shows
 local SOFT_COOLDOWN = 2     -- min seconds between soft cues, so flapping states don't spam
@@ -123,6 +110,10 @@ local function FindChoice(key, choices)
     end
 end
 
+local announceKeys = {}
+for _, c in ipairs(AURA_ANNOUNCE) do announceKeys[#announceKeys + 1] = c.key end
+local ANNOUNCE_KEYS = table.concat(announceKeys, "|")   -- "self|party|say", for slash usage text
+
 local function FindAnnounce(key)
     return FindChoice(key, AURA_ANNOUNCE) or AURA_ANNOUNCE[1]   -- unknown value acts as "Only me"
 end
@@ -150,12 +141,11 @@ local function MatchChoice(text, choices)
 end
 
 local db
-local category              -- Settings category, if registered
 local inCombat = false
 local combatStart = 0
-local blind = false         -- own cast came back secret; can't track this fight
+local blind = true          -- seal state unknown (no scan yet, or a hidden cast), until a scan or a seal cast
 local sealExpires = 0       -- GetTime() the current seal ends, 0 = none
-local visual                -- current visual state: "alert" | "warn" | "unlock" | nil
+local visual                -- current visual state: a VISUALS key, or nil
 local timerText = ""
 local lastPing = 0
 local unlocked = false
@@ -165,7 +155,6 @@ local swingFail             -- "toofar" | "facing": why the last swing couldn't 
 local swingFailUntil = 0    -- GetTime() that warning lapses unless the error repeats
 local lastSoft = 0          -- GetTime() of the last soft cue
 local noAttackSince         -- GetTime() we first saw "in combat, not swinging", nil = n/a
-local lastJudgeShout = 0    -- GetTime() of the last judge shout
 
 -- shown in the options panel; each list also backs its slash command
 local FEEDBACK_LINKS = {   -- /seal discord
@@ -184,10 +173,70 @@ local function Print(msg)
     print("|cffff5555" .. ADDON_TITLE .. "|r: " .. msg)
 end
 
--- for Macros.lua (db is set at login, so it's handed out through a function)
+-- Localized spell name, or nil if it isn't loaded yet or is secret.
+local function SpellName(id)
+    local name = C_Spell.GetSpellName(id)
+    if not issecret(name) and type(name) == "string" and name ~= "" then return name end
+end
+
+-- A secret answer counts as known rather than lock the user out.
+local function IsKnown(id)
+    if not id then return false end
+    local known = IsPlayerSpell(id)
+    if issecret(known) then return true end
+    return known and true or false
+end
+
+-- The global is deprecated on newer clients.
+local SendChat = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+
+-- True in a battleground or other instance group, where party and raid chat can fail.
+local function InInstanceGroup()
+    return LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) or false
+end
+
+-- Only touch a registration when it has to change: the client can block these calls.
+-- Extra arguments are the units for a unit event.
+local function SetEvent(frame, event, on, ...)
+    local has = frame:IsEventRegistered(event)
+    if on and not has then
+        if select("#", ...) > 0 then
+            frame:RegisterUnitEvent(event, ...)
+        else
+            frame:RegisterEvent(event)
+        end
+    elseif has and not on then
+        frame:UnregisterEvent(event)
+    end
+end
+
+-- True while the client says auras can't be read.
+local function AurasHidden()
+    return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() or false
+end
+
+-- Reads unit's helpful aura number i. Returns true, aura (nil past the last one),
+-- or false if it can't be read. Reading a hidden aura is an error, not a secret
+-- value, hence the pcall.
+local function ReadBuff(unit, i)
+    local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
+    if not ok or issecret(aura) then return false end
+    if aura and issecret(aura.name) then return false end
+    return true, aura
+end
+
+-- for the other files (db is set at login, so it's handed out through a function)
 ns.Print = Print
 ns.GetDB = function() return db end
 ns.issecret = issecret
+ns.SpellName = SpellName
+ns.IsKnown = IsKnown
+ns.SendChat = SendChat
+ns.InInstanceGroup = InInstanceGroup
+ns.SetEvent = SetEvent
+ns.AurasHidden = AurasHidden
+ns.ReadBuff = ReadBuff
+ns.JUDGE_MSG = JUDGE_MSG
 
 -- The soft cue, throttled; also used by AuraWatch.lua.
 local function PlaySoftSound()
@@ -208,73 +257,11 @@ local function IsSeal(name) return MatchesSpell(name, SEAL_NAMES, SEAL_PATTERN) 
 
 local function LearnNames(ids, into)
     for _, id in ipairs(ids) do
-        local name = C_Spell.GetSpellName(id)
-        if type(name) == "string" and not issecret(name) then
-            into[name] = true
-        end
+        local name = SpellName(id)
+        if name then into[name] = true end
     end
 end
-
-local function LearnSpellNames()
-    LearnNames(SEAL_SPELL_IDS, SEAL_NAMES)
-    LearnNames(JUDGE_SPELL_IDS, JUDGE_NAMES)
-    LearnNames(DI_SPELL_IDS, DI_NAMES)
-end
-
-local function IsJudgement(name) return MatchesSpell(name, JUDGE_NAMES, JUDGE_PATTERN) end
-
--- Say in instances; SAY outside them needs a keypress, so emote instead.
-local function JudgeShout()
-    local now = GetTime()
-    if now - lastJudgeShout < db.judgeCooldown then return end
-    lastJudgeShout = now
-    SendChatMessage(JUDGE_MSG, IsInInstance() and "SAY" or "EMOTE")
-end
-
-local function IsDivineIntervention(name) return MatchesSpell(name, DI_NAMES, DI_PATTERN) end
-
--- Group channels don't need a hardware event, unlike SAY outside instances.
-local function DIAnnounce(destName)
-    local channel = IsInRaid() and "RAID" or IsInGroup() and "PARTY"
-    if not channel then return end
-    local named = type(destName) == "string" and not issecret(destName) and destName ~= ""
-    SendChatMessage(named and DI_MSG:format(destName) or DI_MSG_NONAME, channel)
-end
-
--- Combat log: shout when one of our own Judgements crits, announce our Divine Intervention casts.
--- Own frame, registered only while the judge shout or DI announce is on: the
--- combat log fires constantly and most users leave these off.
--- Cheap sub-event and setting checks run first; most events stop there.
-local combatLogFrame = CreateFrame("Frame")
-local playerGUID   -- set by ApplyCombatLog, before the frame can see any event
-combatLogFrame:SetScript("OnEvent", function()
-    local _, sub, _, src, _, _, _, _, destName, _, _, _, spellName, _, _, _, _, _, _, _, crit =
-        CombatLogGetCurrentEventInfo()
-    if issecret(sub) then return end
-    local judge = sub == "SPELL_DAMAGE" and db.judgeShout
-    local di = sub == "SPELL_CAST_SUCCESS" and db.diAnnounce
-    if not (judge or di) then return end
-    if issecret(src) or src ~= playerGUID then return end
-    if judge then
-        if not issecret(crit) and crit and IsJudgement(spellName) then JudgeShout() end
-    elseif IsDivineIntervention(spellName) then
-        DIAnnounce(destName)
-    end
-end)
-
--- The client blocks (un)registering the combat log from addon code at times
--- (e.g. on login), so only touch it when the state actually has to change:
--- with both options off, which is the default, it's never touched.
-local function ApplyCombatLog()
-    playerGUID = UnitGUID("player")
-    local want = db.judgeShout or db.diAnnounce
-    local has = combatLogFrame:IsEventRegistered("COMBAT_LOG_EVENT_UNFILTERED")
-    if want and not has then
-        combatLogFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-    elseif has and not want then
-        combatLogFrame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-    end
-end
+ns.MatchesSpell, ns.LearnNames = MatchesSpell, LearnNames   -- Shouts.lua uses them too
 
 -- warning frame
 
@@ -328,7 +315,7 @@ local function ApplyLayout()
 end
 
 local function SetIcon(tex)
-    if tex and not issecret(tex) then
+    if not issecret(tex) and tex then
         db.lastIcon = tex   -- applied to the frame by ApplyVisual
     end
 end
@@ -448,20 +435,27 @@ local NUMBERS = {
       panel = "Judge shout cooldown",         chat = "judge shout cooldown", unit = "s" },
 }
 
--- AuraWatch.lua loads after this file, so look it up when called.
+-- Shouts.lua and AuraWatch.lua load after this file, so look them up when called.
+local function ApplyShouts() ns.Shouts.Apply() end
 local function ApplyAuraWatch() ns.AuraWatch.Apply() end
 
+-- the master switch also silences the shout, the announce and aura watch
+local function ApplyEnabled()
+    ApplyShouts()
+    ApplyAuraWatch()
+end
+
 local TOGGLES = {
-    { key = "enabled",     panel = "Enable " .. ADDON_TITLE, onChange = ApplyAuraWatch },
+    { key = "enabled",     panel = "Enable " .. ADDON_TITLE, onChange = ApplyEnabled },
     { key = "sound",       panel = "Play warning sound",      cmd = "sound",   chat = "sound" },
     { key = "soundOther",  panel = "Soft sound for other warnings", cmd = "sound2", chat = "soft warning sound" },
     { key = "attackAlert", panel = "Warn when not auto attacking or swings can't land", cmd = "attack", chat = "auto attack warning" },
     { key = "hideMounted", panel = "Hide while mounted",      cmd = "mounted", chat = "hide while mounted" },
     { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle" },
     { key = "judgeShout",  panel = 'Say "' .. JUDGE_MSG .. '" on Judgement crits', cmd = "judge", chat = "judge shout",
-      onChange = ApplyCombatLog },
+      onChange = ApplyShouts },
     { key = "diAnnounce",  panel = "Announce Divine Intervention to your group", cmd = "di", chat = "divine intervention announce",
-      onChange = ApplyCombatLog },
+      onChange = ApplyShouts },
     -- no cmd: /seal auras also has subcommands, so the slash handler toggles it
     { key = "auraWatch",   panel = "Warn when another Paladin in your party runs the same aura", chat = "aura watch",
       onChange = ApplyAuraWatch },
@@ -491,6 +485,7 @@ local function SetToggle(key, v)
     db[key] = v
     local t = TOGGLE_KEYS[key]
     if t and t.onChange then t.onChange() end
+    RefreshOptions()
     Update()
 end
 
@@ -524,22 +519,45 @@ local function ResetLayout()
     RefreshOptions()
 end
 
--- Only trusted out of combat. Bails without touching state if anything is secret.
--- Auras can stay secret past combat lockdown (e.g. just after a fight); reading
--- one then is an error, not a secret value, so check first and pcall the read.
-local function ScanAuras()
-    if inCombat or InCombatLockdown() then return end
-    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
+-- for Options.lua (db and unlocked change after load, so neither is handed out as a value)
+ns.Settings = {
+    TOGGLES = TOGGLES,
+    NUMBERS = NUMBERS,
+    SOUND_SLOTS = SOUND_SLOTS,
+    SOUND_CHOICES = SOUND_CHOICES,
+    AURA_ANNOUNCE = AURA_ANNOUNCE,
+    defaults = defaults,
+    FEEDBACK_LINKS = FEEDBACK_LINKS,
+    DONATE_LINKS = DONATE_LINKS,
+    VERSION = VERSION,
+    ADDON_TITLE = ADDON_TITLE,
+    FALLBACK_ICON = FALLBACK_ICON,
+    SetToggle = SetToggle,
+    SetNumber = SetNumber,
+    SetSound = SetSound,
+    SetAnnounce = SetAnnounce,
+    SetUnlocked = SetUnlocked,
+    StartTest = StartTest,
+    ResetLayout = ResetLayout,
+    SoundLabel = SoundLabel,
+    FindAnnounce = FindAnnounce,
+    IsUnlocked = function() return unlocked end,
+    AddRefresher = function(fn) refreshers[#refreshers + 1] = fn end,
+}
+
+-- When the active seal ends: 0 = no seal, math.huge = no expiry, nil = auras
+-- unreadable. Also learns the seal's duration and icon.
+local function ReadSealExpiry()
+    if AurasHidden() then return nil end
     local expires = 0
     local i = 1
     while true do
-        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
-        if not ok then return end
-        if aura == nil then break end
-        if issecret(aura) or issecret(aura.name) then return end
+        local ok, aura = ReadBuff("player", i)
+        if not ok then return nil end
+        if not aura then break end
         if IsSeal(aura.name) then
             local dur, exp = aura.duration, aura.expirationTime
-            if issecret(dur) or issecret(exp) then return end
+            if issecret(dur) or issecret(exp) then return nil end
             if dur and dur > 0 then
                 db.durations[aura.name] = dur
                 expires = exp
@@ -551,7 +569,26 @@ local function ScanAuras()
         end
         i = i + 1
     end
-    sealExpires = expires
+    return expires
+end
+
+-- Only trusted out of combat. Auras can stay secret past combat lockdown (e.g.
+-- just after a fight); then the state, blind included, is left alone and the scan
+-- is retried, so a stale estimate doesn't carry into the next fight.
+local retryPending = false
+local function ScanAuras()
+    if inCombat or InCombatLockdown() then return end   -- combat end rescans
+    local expires = ReadSealExpiry()
+    if expires then
+        sealExpires = expires
+        blind = false
+    elseif not retryPending then
+        retryPending = true
+        C_Timer.After(AURA_RETRY, function()
+            retryPending = false
+            ScanAuras()
+        end)
+    end
 end
 
 -- Returns true if the cast changed tracked state.
@@ -561,344 +598,12 @@ local function OnCast(spellID)
         blind = true
         return true
     end
-    local name = C_Spell.GetSpellName(spellID)
+    local name = SpellName(spellID)
     if not IsSeal(name) then return false end
     sealExpires = GetTime() + (db.durations[name] or DEFAULT_DURATION)
     blind = false   -- a seen seal cast means we know the seal again
     SetIcon(C_Spell.GetSpellTexture(spellID))
     return true
-end
-
--- options panel
-
--- Shared widgets for both option pages. Each registers its own refresher.
-
--- Checkbox with a clickable label at (x, y). Returns the CheckButton.
--- isChecked(): current state. onToggle(value): called with the new boolean.
-local function MakeCheckbox(panel, x, y, label, isChecked, onToggle)
-    local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-    cb:SetPoint("TOPLEFT", x, y)
-    local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    fs:SetPoint("LEFT", cb, "RIGHT", 4, 0)
-    fs:SetText(label)
-    cb:SetHitRectInsets(0, -(fs:GetStringWidth() + 4), 0, 0)  -- label clickable too (after SetText: needs the width)
-    cb:SetScript("OnClick", function(self)
-        onToggle(self:GetChecked() and true or false)
-    end)
-    refreshers[#refreshers + 1] = function() cb:SetChecked(isChecked()) end
-    return cb
-end
-
--- Labelled dropdown with its label at (x, y); the dropdown hangs below it.
--- choiceText(c): menu entry text. isChecked(c): is this the current choice.
--- onPick(c): called after the menu closes. getText(): the closed dropdown's text.
-local function MakeDropdown(panel, frameName, x, y, label, choices, choiceText, isChecked, onPick, getText)
-    local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", x, y)
-    fs:SetText(label)
-    local dd = CreateFrame("Frame", frameName, panel, "UIDropDownMenuTemplate")
-    dd:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", -16, -2)
-    UIDropDownMenu_SetWidth(dd, 180)
-    UIDropDownMenu_Initialize(dd, function()
-        for _, c in ipairs(choices) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = choiceText(c)
-            info.checked = isChecked(c)
-            info.func = function()
-                CloseDropDownMenus()
-                onPick(c)
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
-    refreshers[#refreshers + 1] = function() UIDropDownMenu_SetText(dd, getText()) end
-    return dd
-end
-
-local macroCategory         -- "Macros" subcategory (or legacy sub-panel), if registered
-local MACRO_ROW_HEIGHT = 50
-local MACRO_ROW_WIDTH = 560
-
--- Macros get their own sub-page: the main page is already full height.
--- parent: the Settings category (modern) or the main panel (legacy).
-local function BuildMacroOptions(parent)
-    local M = ns.Macros
-
-    local panel = CreateFrame("Frame")
-    panel.name = "Macros"
-    panel.parent = ADDON_TITLE   -- legacy InterfaceOptions nesting
-
-    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
-    title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText("Macros")
-
-    local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    sub:SetText("Ready-made Paladin macros. Create puts one on your cursor for an action bar.")
-
-    -- per-character checkbox
-    MakeCheckbox(panel, 16, -64, "Per-character macros",
-        function() return db.macroPerChar end,
-        function(v) SetToggle("macroPerChar", v) end)
-
-    -- blessing dropdown, to the right of the checkbox
-    local function BlessingLabel(id) return M.SpellName(id) or ("spell " .. id) end
-    MakeDropdown(panel, "SealCheckDropdownMacroBlessing", 260, -60, '"Blessing" macro casts',
-        M.blessings, BlessingLabel,
-        function(id) return M.CurrentBlessing() == id end,
-        function(id) M.SetBlessing(id) end,
-        function() return BlessingLabel(M.CurrentBlessing()) end)
-
-    -- template rows in a scroll frame
-    local scroll = CreateFrame("ScrollFrame", "SealCheckMacroScroll", panel, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 16, -120)
-    scroll:SetPoint("BOTTOMRIGHT", -32, 16)
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(MACRO_ROW_WIDTH, #M.templates * MACRO_ROW_HEIGHT)
-    scroll:SetScrollChild(content)
-
-    for i, t in ipairs(M.templates) do
-        local row = CreateFrame("Frame", nil, content)
-        row:SetSize(MACRO_ROW_WIDTH, MACRO_ROW_HEIGHT)
-        row:SetPoint("TOPLEFT", 0, -(i - 1) * MACRO_ROW_HEIGHT)
-
-        local ic = row:CreateTexture(nil, "ARTWORK")
-        ic:SetSize(32, 32)
-        ic:SetPoint("TOPLEFT", 0, -2)
-
-        local btn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-        btn:SetSize(90, 22)
-        btn:SetPoint("TOPRIGHT", 0, -2)
-        btn:SetScript("OnClick", function() M.Create(t.key) end)
-
-        local nameFs = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-        nameFs:SetPoint("TOPLEFT", ic, "TOPRIGHT", 8, 0)
-        nameFs:SetJustifyH("LEFT")
-
-        local descFs = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        descFs:SetPoint("LEFT", nameFs, "RIGHT", 8, 0)
-        descFs:SetPoint("RIGHT", btn, "LEFT", -8, 0)
-        descFs:SetJustifyH("LEFT")
-        descFs:SetWordWrap(false)
-
-        local prevFs = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-        prevFs:SetPoint("TOPLEFT", nameFs, "BOTTOMLEFT", 0, -4)
-        prevFs:SetPoint("RIGHT", btn, "LEFT", -8, 0)
-        prevFs:SetJustifyH("LEFT")
-
-        refreshers[#refreshers + 1] = function()
-            local info = M.Info(t)
-            ic:SetTexture(info.icon or FALLBACK_ICON)
-            ic:SetDesaturated(not info.learned)
-            nameFs:SetText(t.name .. " - " .. (info.spellName or "?"))
-            if info.learned then
-                nameFs:SetTextColor(1, 0.82, 0)
-                descFs:SetText(t.desc)
-            else
-                nameFs:SetTextColor(0.5, 0.5, 0.5)
-                descFs:SetText("Not learned yet")
-            end
-            prevFs:SetText(info.body and (info.body:gsub("\n", "   ")) or "")
-            btn:SetText(info.exists and "Update" or "Create")
-            btn:SetEnabled(info.learned)
-        end
-    end
-
-    panel:SetScript("OnShow", RefreshOptions)
-    -- keep Create/Update labels right when macros change elsewhere (e.g. /macro);
-    -- OnShow covers changes made while the page was hidden
-    panel:RegisterEvent("UPDATE_MACROS")
-    panel:SetScript("OnEvent", function(self)
-        if self:IsVisible() then RefreshOptions() end
-    end)
-
-    if Settings and Settings.RegisterCanvasLayoutSubcategory and type(parent) == "table" and parent.GetID then
-        macroCategory = Settings.RegisterCanvasLayoutSubcategory(parent, panel, panel.name)
-    elseif InterfaceOptions_AddCategory then
-        InterfaceOptions_AddCategory(panel)
-        macroCategory = panel
-    end
-end
-
-local function BuildOptions()
-    local panel = CreateFrame("Frame")
-    panel.name = ADDON_TITLE
-
-    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
-    title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText(ADDON_TITLE)
-
-    local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    sub:SetText("Warns you in combat when you have no Seal active.  v" .. VERSION)
-
-    local y = -80
-
-    local function Check(t)
-        MakeCheckbox(panel, 16, y, t.panel,
-            function() return db[t.key] end,
-            function(v) SetToggle(t.key, v) end)
-        y = y - 28
-    end
-
-    local sliderCount = 0
-    local function Slider(n)
-        sliderCount = sliderCount + 1
-        local name = "SealCheckSlider" .. sliderCount
-        local s = CreateFrame("Slider", name, panel, "OptionsSliderTemplate")
-        s:SetPoint("TOPLEFT", 24, y - 16)
-        s:SetWidth(220)
-        s:SetMinMaxValues(n.lo, n.hi)
-        s:SetValueStep(n.step)
-        if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
-        local low = s.Low or _G[name .. "Low"]
-        local high = s.High or _G[name .. "High"]
-        local txt = s.Text or _G[name .. "Text"]
-        if low then low:SetText(n.lo) end
-        if high then high:SetText(n.hi) end
-        local updating = false
-        local function show(v)
-            if txt then txt:SetText(n.panel .. ": " .. string.format(n.fmt, v)) end
-        end
-        s:SetScript("OnValueChanged", function(_, v)
-            show(v)
-            if not updating then SetNumber(n, v) end
-        end)
-        refreshers[#refreshers + 1] = function()
-            updating = true
-            s:SetValue(db[n.key])
-            show(db[n.key])
-            updating = false
-        end
-        y = y - 48
-    end
-
-    local function Button(text, onClick, x)
-        local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-        b:SetSize(120, 24)
-        b:SetPoint("TOPLEFT", x, y)
-        b:SetText(text)
-        b:SetScript("OnClick", onClick)
-        return b
-    end
-
-    local DROPDOWN_X, DROPDOWN_COL_WIDTH, DROPDOWN_ROW_HEIGHT = 16, 244, 56
-
-    local function SoundDropdown(s, x)
-        local key = s.key
-        MakeDropdown(panel, "SealCheckDropdown" .. key, x, y, s.panel,
-            SOUND_CHOICES,
-            function(c) return c.label end,
-            function(c) return db[key] == c.key end,
-            function(c) SetSound(key, c) end,   -- refresh sets the dropdown text
-            function() return SoundLabel(db[key], defaults[key]) end)
-    end
-
-    for _, t in ipairs(TOGGLES) do Check(t) end
-    y = y - 8
-    -- side by side to save vertical space
-    for i, s in ipairs(SOUND_SLOTS) do
-        SoundDropdown(s, DROPDOWN_X + (i - 1) * DROPDOWN_COL_WIDTH)
-    end
-    y = y - DROPDOWN_ROW_HEIGHT
-    -- aura watch group message, its own row
-    local announceDD = MakeDropdown(panel, "SealCheckDropdownAuraAnnounce",
-        DROPDOWN_X, y, "Also tell the group",
-        AURA_ANNOUNCE,
-        function(c) return c.label end,
-        function(c) return FindAnnounce(db.auraAnnounce).key == c.key end,
-        SetAnnounce,
-        function() return FindAnnounce(db.auraAnnounce).label end)
-    announceDD:EnableMouse(true)
-    announceDD:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Also tell the group")
-        GameTooltip:AddLine("Sends a short message for a sure double aura. The local warning always shows.", 1, 1, 1, true)
-        GameTooltip:AddLine("Say only works inside instances; outside, you just get the local warning.", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    announceDD:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    y = y - DROPDOWN_ROW_HEIGHT
-    for _, n in ipairs(NUMBERS) do Slider(n) end
-    y = y - 8
-
-    local lockBtn = Button("Unlock", function() SetUnlocked(not unlocked) end, 16)
-    refreshers[#refreshers + 1] = function() lockBtn:SetText(unlocked and "Lock" or "Unlock") end
-    Button("Test", StartTest, 144)
-    Button("Reset position", ResetLayout, 272)
-    y = y - 40
-
-    local function CopyBox(label, text)
-        local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        fs:SetPoint("TOPLEFT", 16, y - 3)
-        fs:SetText(label)
-        local box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-        box:SetSize(340, 20)
-        box:SetPoint("TOPLEFT", 136, y)
-        box:SetAutoFocus(false)
-        box:SetText(text)
-        box:SetCursorPosition(0)
-        box:SetScript("OnEditFocusGained", box.HighlightText)
-        box:SetScript("OnTextChanged", function(self, user)
-            if user then self:SetText(text); self:HighlightText() end
-        end)
-        box:SetScript("OnEscapePressed", box.ClearFocus)
-        y = y - 24
-    end
-
-    local links = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    links:SetPoint("TOPLEFT", 16, y)
-    links:SetText("Feedback and donations (Ctrl+C to copy)")
-    y = y - 20
-    for _, l in ipairs(FEEDBACK_LINKS) do CopyBox(l.label, l.text) end
-    for _, l in ipairs(DONATE_LINKS) do CopyBox(l.label, l.text) end
-
-    panel:SetScript("OnShow", RefreshOptions)
-
-    -- the Macros page is optional: a failure there mustn't cost the main panel
-    local function AddMacroPage(parent)
-        local ok, err = pcall(BuildMacroOptions, parent)
-        if not ok then Print("macro options failed: " .. tostring(err)) end
-    end
-
-    if Settings and Settings.RegisterCanvasLayoutCategory then
-        category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-        AddMacroPage(category)
-        Settings.RegisterAddOnCategory(category)
-    elseif InterfaceOptions_AddCategory then
-        InterfaceOptions_AddCategory(panel)
-        category = panel
-        AddMacroPage(panel)
-    end
-end
-
-local function OpenCategory(cat)
-    if Settings and Settings.OpenToCategory and cat.GetID then
-        Settings.OpenToCategory(cat:GetID())
-    elseif InterfaceOptionsFrame_OpenToCategory then
-        -- called twice: the first call on a fresh UI can land on the wrong page
-        InterfaceOptionsFrame_OpenToCategory(cat)
-        InterfaceOptionsFrame_OpenToCategory(cat)
-    end
-end
-
-local function OpenOptions()
-    if not category then
-        Print("options panel unavailable")
-    else
-        OpenCategory(category)
-    end
-end
-
-local function OpenMacroOptions()
-    if macroCategory then
-        OpenCategory(macroCategory)
-    elseif category then
-        OpenCategory(category)
-        Print("macro page unavailable; use /seal macro list and /seal macro create <key>")
-    else
-        Print("options panel unavailable; use /seal macro list and /seal macro create <key>")
-    end
 end
 
 -- events
@@ -918,7 +623,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         local _, class = UnitClass("player")
         if class ~= "PALADIN" then return end
 
-        LearnSpellNames()
+        LearnNames(SEAL_SPELL_IDS, SEAL_NAMES)
         SealCheckDB = SealCheckDB or {}
         db = SealCheckDB
         for k, v in pairs(defaults) do
@@ -928,7 +633,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
         end
         ApplyLayout()
 
-        local ok, err = pcall(BuildOptions)
+        -- wrapped: pcall(ns.Options.Build) would raise outside it if Options.lua failed to load
+        local ok, err = pcall(function() ns.Options.Build() end)
         if not ok then Print("options panel failed: " .. tostring(err)) end
 
         self:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -944,12 +650,13 @@ ev:SetScript("OnEvent", function(self, event, ...)
         self:SetScript("OnUpdate", OnTick)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
-        LearnSpellNames()   -- again, in case a name wasn't cached yet at login
-        ApplyCombatLog()    -- here, not at PLAYER_LOGIN, where the client can block it
+        LearnNames(SEAL_SPELL_IDS, SEAL_NAMES)   -- again, in case a name wasn't cached yet at login
+        ns.Shouts.Init()      -- here, not at PLAYER_LOGIN, where the client can block it
         ns.AuraWatch.Init()   -- same: register nothing until loading is done
         inCombat = InCombatLockdown()
         local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
-        autoAttacking = isCurrent and isCurrent(AUTO_ATTACK_ID) and true or false
+        local attacking = isCurrent and isCurrent(AUTO_ATTACK_ID)
+        autoAttacking = not issecret(attacking) and attacking and true or false
         if inCombat then
             -- reloaded mid-fight: auras are secret and we missed the casts
             combatStart = GetTime()
@@ -968,9 +675,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         swingFailUntil = 0
 
     elseif event == "UI_ERROR_MESSAGE" then
-        -- (errorType, message) on current clients, (message) on old ones
-        local a, b = ...
-        local msg = b or a
+        local _, msg = ...
         if issecret(msg) or type(msg) ~= "string" then return end
         local fail = SWING_ERRORS[msg]
         if not fail then return end
@@ -980,11 +685,9 @@ ev:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         combatStart = GetTime()
-        blind = false
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
-        blind = false
         swingFailUntil = 0
         ScanAuras()
 
@@ -1007,10 +710,9 @@ end)
 
 local function OnOff(v) return v and "on" or "off" end
 
--- Slash toggle: flip, sync the panel, print the new state.
+-- Slash toggle: flip, print the new state.
 local function FlipToggle(t)
     SetToggle(t.key, not db[t.key])
-    RefreshOptions()
     Print(t.chat .. " " .. OnOff(db[t.key]))
 end
 
@@ -1027,7 +729,7 @@ local HELP = {
     "/seal alertsound <name> | softsound <name> - pick sounds",
     "/seal reset | status",
     "/seal auras - toggle the double-aura warning",
-    "/seal auras list | announce <self|party|say> - party auras, group message",
+    "/seal auras list | announce <" .. ANNOUNCE_KEYS .. "> - party auras, group message",
     "/seal macros - open the macro options",
     "/seal macro list | create <key> - default Paladin macros",
     "/seal discord - Discord and GitHub issues",
@@ -1068,10 +770,9 @@ SlashCmdList.SEALCHECK = function(msg)
         FlipToggle(t)
     elseif cmd == "toggle" then
         SetToggle("enabled", not db.enabled)
-        RefreshOptions()
         Print(db.enabled and "enabled" or "disabled")
     elseif cmd == "config" or cmd == "options" then
-        OpenOptions()
+        ns.Options.Open()
     elseif cmd == "unlock" then
         SetUnlocked(true)
         Print("unlocked, drag to move. /seal lock when done")
@@ -1082,7 +783,7 @@ SlashCmdList.SEALCHECK = function(msg)
         StartTest()
         Print(string.format("previewing alert for %ds", TEST_SECS))
     elseif cmd == "macros" then
-        OpenMacroOptions()
+        ns.Options.OpenMacros()
     elseif cmd == "macro" then
         local sub, key = arg:match("^(%S*)%s*(.-)$")
         if sub == "list" then
@@ -1105,11 +806,11 @@ SlashCmdList.SEALCHECK = function(msg)
                 Print("aura announce set to " .. c.label)
             else
                 if rest ~= "" then Print("unknown choice: " .. rest) end
-                Print(string.format("aura announce is %s. Usage: /seal auras announce <self|party|say>",
-                    FindAnnounce(db.auraAnnounce).label))
+                Print(string.format("aura announce is %s. Usage: /seal auras announce <%s>",
+                    FindAnnounce(db.auraAnnounce).label, ANNOUNCE_KEYS))
             end
         else
-            Print("Usage: /seal auras | /seal auras list | /seal auras announce <self|party|say>")
+            Print("Usage: /seal auras | /seal auras list | /seal auras announce <" .. ANNOUNCE_KEYS .. ">")
         end
     elseif cmd == "discord" then
         PrintLinks(FEEDBACK_LINKS)
@@ -1125,7 +826,7 @@ SlashCmdList.SEALCHECK = function(msg)
             or left > 0 and string.format("%.0fs left (est.)", left)
             or "expired"
         Print("v" .. VERSION .. " " .. OnOff(db.enabled))
-        Print("seal: " .. s .. (blind and ", blind this fight" or ""))
+        Print("seal: " .. s .. (blind and ", blind until a seal cast or readable buffs" or ""))
         Print(string.format("judge shout: %s, %ds cooldown", OnOff(db.judgeShout), db.judgeCooldown))
         Print("divine intervention announce: " .. OnOff(db.diAnnounce))
         Print(string.format("aura watch: %s, also tell: %s", OnOff(db.auraWatch), FindAnnounce(db.auraAnnounce).label))
