@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3
+
+- Fixed: disabling the addon now also turns off the Judgement shout and the Divine Intervention announce.
+- Fixed: the Divine Intervention announce and the aura watch party message go to instance chat in a battleground or other instance group, where raid and party chat can fail.
+- Fixed: seal tracking checks again when your buffs are briefly unreadable out of combat. If it had lost track of your seal, seal warnings stay paused until it can read your buffs or sees a seal cast.
+- Fixed: a cast hidden from addons outside combat now triggers a fresh seal check instead of being ignored.
+- Fixed: switching your own aura restarts the short wait before the "may be doubled" warning.
+- Fixed: the Holy Shock macro skips dead enemies under your mouse. Click Update on the Macros page to get it.
+- Changed: aura watch no longer reads party buffs when there is no other Paladin in your party.
+- Changed: the main options page scrolls, so everything fits.
+
 ## 1.2.2
 
 - Fixed: a delayed group message is no longer sent while the other Paladin's aura isn't showing, so it can't claim a doubled aura that may be gone.

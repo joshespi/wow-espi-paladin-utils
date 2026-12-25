@@ -18,7 +18,7 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 - Combat-start grace period so it doesn't nag while you cast your opening seal
 - Optional hiding while mounted or in a vehicle
 - Optional, off by default: say **"BIG DAM JUDGE!"** when your Judgement crits (`/say` in dungeons and raids, an emote in the open world), at most once per cooldown (default 60s)
-- Optional, off by default: announce **Divine Intervention** to your group when you cast it, naming the target (raid chat in a raid, party chat in a party, nothing when solo)
+- Optional, off by default: announce **Divine Intervention** to your group when you cast it, naming the target (instance chat in a battleground, raid chat in a raid, party chat in a party, nothing when solo)
 - **Aura watch**, on by default: warns you (chat line, soft sound and `DOUBLE AURA` text, all just for you) when another Paladin in your party runs the same aura you do, since same-name auras don't stack. It suggests free auras, and also catches the case where the duplicate is hidden. Out of combat only. Different raid subgroups don't count
 - Optional, off by default: also tell your group about a doubled aura (party chat or `/say` in an instance), at most once per pair and once per 30s
 - One-click Paladin macros (heals, Cleanse, Blessings, Holy Shock, Judgement, Hammer of Justice). Heals, Cleanse and Blessings cast on your mouseover, then your target, then yourself (Blessing of Sacrifice skips yourself). Spell names match your client's language. Create them from the Macros options page or `/seal macro create <key>`
@@ -33,7 +33,7 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 | `config` | Open the options panel |
 | `unlock` / `lock` | Move the icon |
 | `test` | Preview the alert for 3 seconds |
-| `toggle` | Enable / disable the addon |
+| `toggle` | Enable / disable the addon, including the shout, the announce and aura watch |
 | `sound` | Toggle the warning sound |
 | `sound2` | Toggle the soft sound for expiring / auto attack / range / facing warnings |
 | `alertsound <name>` | Pick the NO SEAL alert sound (no name lists the choices) |
@@ -54,7 +54,7 @@ Download it from [CurseForge](https://www.curseforge.com/projects/1793360).
 | `repeat <sec>` | Repeat the sound every N seconds (0 = off) |
 | `grace <sec>` | Delay after combat starts before alerting |
 | `reset` | Reset position and size |
-| `status` | Show tracked seal state, aura watch state (and who it tells) and learned durations |
+| `status` | Show version, on/off state, tracked seal state, judge shout, Divine Intervention and aura watch state, and learned durations |
 | `discord` | Print the Discord and GitHub issues links |
 | `donate` | Print the Bitcoin address and the Venmo and GitHub Sponsors links |
 
@@ -77,7 +77,7 @@ Install from [CurseForge](https://www.curseforge.com/projects/1793360), or extra
 
 ## Known limitations
 - In combat the addon can't read your buffs, so it estimates seal time from your casts. If a seal is dispelled mid-fight, SealCheck won't know until combat ends.
-- If your own spell cast is hidden from addons during a fight, or you `/reload` mid-fight, warnings are paused until your next seal cast.
+- If your own spell cast is hidden from addons during a fight, or you `/reload` mid-fight, seal warnings are paused until your next seal cast or until your buffs can be read again after combat. Auto attack warnings keep working.
 - Aura watch can't read buffs in combat either, so a doubled aura that starts mid-fight is noticed after combat ends.
 - A hidden doubled aura is only guessed at, so a nearby Paladin with no aura turned on also gets the "may be doubled" warning. With three Paladins in one party you can get that warning even while running a different aura.
 

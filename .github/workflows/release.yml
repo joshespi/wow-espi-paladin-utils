@@ -11,9 +11,6 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      CF_API_KEY: ${{ secrets.CF_API_KEY }}
-      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,4 +25,8 @@ jobs:
             || { echo "::error::SealCheck.toc ## Version doesn't match tag ${ver}"; exit 1; }
           grep -qE "^## ${ver_re}[[:space:]]*$" CHANGELOG.md \
             || { echo "::error::CHANGELOG.md has no '## ${ver}' entry"; exit 1; }
-      - uses: BigWigsMods/packager@v2
+      # pinned: this step gets the CurseForge key, and a tag can be moved
+      - uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}

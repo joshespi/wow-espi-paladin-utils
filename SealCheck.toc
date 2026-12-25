@@ -3,7 +3,7 @@
 ## Notes: Warns in combat when no Seal is active, and makes handy Paladin macros. /seal config for options.
 ## Author: Josh Espinoza
 ## Category: Combat
-## Version: 1.2.2
+## Version: 1.2.3
 ## IconTexture: Interface\Icons\Ability_ThunderBolt
 ## SavedVariables: SealCheckDB
 ## X-License: MIT
@@ -13,4 +13,6 @@
 
 SealCheck.lua
 Macros.lua
+Shouts.lua
 AuraWatch.lua
+Options.lua

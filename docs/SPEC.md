@@ -13,7 +13,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 ### Out of scope
 
-- Classes other than Paladin. On any other class the addon does nothing (no frame, no events, no panel, no slash behavior beyond the message "paladin only").
+- Classes other than Paladin. On any other class the addon does nothing (nothing shown, no events beyond the login class check, no panel, no slash behavior beyond the message "paladin only").
 - Buffs and auras other than Seals and Paladin auras. Paladin auras of other players are tracked only by aura watch (section 6c).
 - Tracking other players' seals, or raid-wide seal tracking.
 - Aura tracking outside your own party (other raid subgroups).
@@ -21,9 +21,9 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 ## 2. Constraints
 
-- **Client API only as available on the target client.** Newer or older API variants are used only with fallbacks, as the code does for the options panel, `UI_ERROR_MESSAGE` arguments, and `IsCurrentSpell`.
+- **Client API only as available on the target client.** Older API variants are not supported. The only fallbacks to old globals are for `GetAddOnMetadata`, `SendChatMessage` and `IsCurrentSpell`.
 - **No hidden buff reads in combat.** In combat, buffs and many event values are "secret". The addon must never read player auras in combat, and must treat any secret value as unusable (skip it, never error on it). Aura scanning happens only out of combat. This includes aura watch (section 6c), which never reads auras in combat.
-- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update. The addon registers or unregisters it only when that state actually changes, because the client can block the call at login; with both options off it never touches the combat log at all.
+- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the addon is enabled and the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update. The addon registers or unregisters it only when that state actually changes, because the client can block the call at login; with both options off it never touches the combat log at all.
 - **Paladin only.** The class check happens at login. All state and events are set up only for Paladins.
 - **Macros are never touched in combat** and never created automatically (section 9).
 
@@ -39,18 +39,18 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 | `UI_ERROR_MESSAGE` | The client's "You are too far away!" and "You are facing the wrong way!" swing errors. |
 | `COMBAT_LOG_EVENT_UNFILTERED` | The player's own Judgement damage crits, for the optional shout, and the player's own Divine Intervention casts, for the optional announce. |
 | `PLAYER_DEAD` | Forgets the tracked seal. |
-| `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED` | Aura watch only (section 6c): triggers a debounced out-of-combat scan. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` is on (so joining a group is noticed); the others only while `auraWatch` is on and the player is in a group. |
+| `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED` | Aura watch only (section 6c): triggers a debounced out-of-combat scan. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` and the addon are on (so joining a group is noticed); the others only while the player is also in a group. |
 | `UPDATE_MACROS` | Refreshes the Macros options page (only while it is shown), so Create/Update labels stay right when macros change elsewhere. |
 | Mount and vehicle state, target state | Hiding, and deciding whether an auto attack is expected. |
 
 ### Seal tracking rules
 
 - A **seal** is a spell whose localized name matches one of the known Paladin seals (names are learned at login from spell IDs; the English pattern `Seal of ...` is the fallback).
-- **Out of combat**, the aura scan is authoritative. It records the active seal's expiry and icon, and stores that seal's real duration in `SealCheckDB.durations` (keyed by seal name). A seal with no duration counts as having no expiry. If any aura value is secret, the scan stops without changing state.
+- **Out of combat**, the aura scan is authoritative. It records the active seal's expiry and icon, and stores that seal's real duration in `SealCheckDB.durations` (keyed by seal name). A seal with no duration counts as having no expiry. If any aura value is secret, the scan stops without changing state and is tried again every 5 seconds until it succeeds or combat starts.
 - **In combat**, the addon trusts only the player's own seal casts. A seal cast sets the expiry to now plus the learned duration for that seal, or 30 seconds if none has been learned.
 - Learned durations **persist across sessions** (stored in `SealCheckDB.durations`). This is intended: it means the first fight after a login already uses real durations.
 - Judgement does not consume the seal on this client and is not tracked for seal purposes.
-- If a cast arrives with a secret spell ID while in combat, or the player reloads mid-fight, the addon is **blind**: seal warnings (NO SEAL, SEAL EXPIRING) are paused until the next seal cast is seen or combat ends. Auto attack warnings still work while blind.
+- If a cast arrives with a secret spell ID, or the player reloads or goes through a loading screen mid-fight, the addon is **blind**: seal warnings (NO SEAL, SEAL EXPIRING) are paused until the next seal cast is seen or an out-of-combat aura scan succeeds. Out of combat, such a cast triggers a scan right away. If auras stay hidden after the fight, that carries into the next one. It also starts out blind at login, until the first scan or seal cast. Auto attack warnings still work while blind.
 - The tracked seal is cleared when the player dies. A seal dispelled mid-fight is not noticed until combat ends (known limitation).
 
 ## 4. Behaviors: warning states
@@ -130,7 +130,7 @@ Typed names in commands match by label or key, ignoring case, spaces, and unders
 
 ## 6. Optional Judgement shout
 
-- Off by default (`judgeShout`).
+- Off by default (`judgeShout`). Off while the addon is disabled (`enabled` off).
 - When on, the addon reads the combat log and reacts only to the **player's own critical damage** from a Judgement that deals damage (matched by localized name, since the combat log spell ID is 0 on this client).
 - It sends the text `BIG DAM JUDGE!` as `/say` when in an instance, otherwise as an emote (outside instances, say needs a hardware keypress).
 - At most one shout per `judgeCooldown` seconds. A cooldown of 0 means every crit.
@@ -138,10 +138,10 @@ Typed names in commands match by label or key, ignoring case, spaces, and unders
 
 ## 6b. Optional Divine Intervention announce
 
-- Off by default (`diAnnounce`).
+- Off by default (`diAnnounce`). Off while the addon is disabled (`enabled` off).
 - When on, the addon reads the combat log (the same frame as the judge shout) and reacts only to a `SPELL_CAST_SUCCESS` from the **player** whose spell matches Divine Intervention by localized name (from spell ID 19752, with the English "Divine Intervention" as a fallback), since the combat log spell ID is 0 on this client. The target name is the combat log's destination name.
 - Message: `Divine Intervention on <name>! You're the chosen one. Hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D`. If the target name can't be read (secret or missing): `Divine Intervention is out! Whoever got it: hide somewhere safe, wait for the mobs to reset, and hopefully you can rez us :D`.
-- Channel: raid chat when in a raid, party chat when in a party, nothing when solo. Group channels don't need a hardware keypress.
+- Channel: instance chat when the client reports an instance group (e.g. a battleground), otherwise raid chat when in a raid, party chat when in a party, nothing when solo. Group channels don't need a hardware keypress.
 - No cooldown setting.
 - Secret combat log values are ignored.
 
@@ -160,12 +160,12 @@ Typed names in commands match by label or key, ignoring case, spaces, and unders
 ### When it runs
 
 - **Out of combat only.** It never reads auras in combat. If any aura value is secret, the scan stops without changing state.
-- Event-driven and debounced (about 1 second). No ticker, except that while a Paladin on your aura is out of range and you haven't had the certain warning yet, or a group message for them is still held back, it scans again every 5 seconds, since coming back into range may fire no event. It also tries again every 5 seconds while auras are unreadable out of combat. A `UNIT_AURA` that only refreshed existing buffs (nothing added or removed) is ignored.
-- Events: `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED`. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` is on, so joining a group is noticed; the others only while `auraWatch` is on and the player is in a group. Solo it costs one rarely-firing event; switched off it costs nothing.
+- Event-driven and debounced (about 1 second). No ticker, except that while a Paladin on your aura is out of range and you haven't had the certain warning yet, or an out-of-range Paladin still has a group message held back, it scans again every 5 seconds, since coming back into range may fire no event. It also scans once more when a hidden-aura guess has held long enough, and when the 30-second message gap ends. It also tries again every 5 seconds while auras are unreadable out of combat. With no other Paladin in the party, a scan stops before reading any buffs. A `UNIT_AURA` that only refreshed existing buffs (nothing added or removed) is ignored.
+- Events: `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED`. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` and the addon are on, so joining a group is noticed; the others only while the player is also in a group. Solo it costs one rarely-firing event; switched off it costs nothing.
 
 ### Warning (local)
 
-Only for a Paladin in aura range (about 30 yards), connected and alive; farther apart the auras don't overlap, so nothing is shown or announced. Moving out of range and back does not repeat a warning, and neither does dying or disconnecting and coming back. The one exception: a "may be doubled" warning is followed by the certain one if their aura turns out to be the same as yours.
+Only for a Paladin in aura range (about 30 yards), connected and alive; farther apart the auras don't overlap, so nothing is shown or announced. Moving out of range and back does not repeat a warning, and neither does the other Paladin dying or disconnecting and coming back. The one exception: a "may be doubled" warning is followed by the certain one if their aura turns out to be the same as yours.
 
 Shown once for each new duplicate, and again only when the situation changes (a different partner, a different aura, or after the duplicate cleared). All three parts are local to you; nothing is sent by the local warning.
 
@@ -176,7 +176,7 @@ Shown once for each new duplicate, and again only when the situation changes (a 
 
 ### Hidden duplicate
 
-If you have an aura on, and another Paladin is in your party and in range, but no aura buff shows them as the source for a couple of seconds, you may be running the same aura (the client hides the duplicate). The warning is local only:
+If you have an aura on, and another Paladin is in your party and in range, but no aura buff shows them as the source for a couple of seconds (counted again from the start when you switch aura), you may be running the same aura (the client hides the duplicate). The warning is local only:
 
 - Chat: `Bob's aura isn't showing; you may be running the same one.`
 - Center-screen text: `AURA MAY BE DOUBLED (Bob)`.
@@ -188,14 +188,14 @@ This is never announced to the group.
 - `auraAnnounce` chooses where a short, neutral message goes in addition to the local warning: `self` (default, nothing is sent), `party`, or `say`.
 - Message example: `Bob and I are both on Devotion Aura. Free: Retribution, Concentration.`
 - Only certain duplicates are announced, never the hidden-duplicate case.
-- `party` sends to the PARTY channel (also in a raid). Nothing is sent when solo.
+- `party` sends to the PARTY channel (also in a raid), or to instance chat when the client reports an instance group (e.g. a battleground), where everyone in that group sees it. Nothing is sent when solo.
 - `say` works only inside an instance. Outside one it falls back to the local message only, since say needs a hardware keypress there.
 - **Rate limit**: one group message per duplicate pair until it clears, and at most one per 30 seconds overall. A message held back by the 30-second gap is sent once the gap has passed, the Paladin is in range and their aura is showing as the same as yours. A message not sent because of the channel (`self`, solo, or `say` outside an instance) is not sent later.
 - The local warning always shows when `auraWatch` is on, whatever `auraAnnounce` is.
 
 ### `/seal auras list`
 
-Prints your own aura (or "none"), then each Paladin in your party and their aura, or "none seen" (no aura buff found for them) or "out of range". Instead of the list it says so when you are not in a group, when there are no other Paladins in your party, in combat, or when auras are hidden.
+Prints your own aura (or "none"), then each Paladin in your party and their aura, or "none seen" (no aura buff found for them) or "out of range". After your own aura it says so when you are not in a group or there are no other Paladins in your party. In combat, or when auras are hidden, it prints only that.
 
 ## 7. Settings
 
@@ -279,7 +279,7 @@ The options panel shows copyable feedback and donation links, and `/seal discord
 | `size`, `warn`, `repeat`, `grace`, `judgecd` `<n>` | Set the matching number (clamped); no valid number prints the current value and usage. |
 | `alertsound`, `softsound` `<name>` | Set the matching sound (and preview it). |
 | `reset` | Reset position and size. |
-| `status` | Print version, enabled state, tracked seal state (none / no expiry / estimated time left / expired, plus "blind this fight"), judge shout state, Divine Intervention announce state, aura watch state with the aura announce choice (`aura watch: on, also tell: Only me`), and every learned duration. |
+| `status` | Print version, enabled state, tracked seal state (none / no expiry / estimated time left / expired, plus "blind until a seal cast or readable buffs" while blind), judge shout state, Divine Intervention announce state, aura watch state with the aura announce choice (`aura watch: on, also tell: Only me`), and every learned duration. |
 | `auras` | Toggle aura watch and print its new state. |
 | `auras announce <self\|party\|say>` | Set where aura duplicates are also announced. |
 | `auras list` | Print each Paladin in your party and their aura (or "none seen" / "out of range"). |
@@ -303,7 +303,7 @@ Default macros are **in scope** and live in `Macros.lua`, loaded after `SealChec
 
 ### Macros options page
 
-Macros have their own options page, "Macros", nested under Espi Paladin Utils (the main page is full). It lists each template with its name, icon, a one-line description, a preview of the macro text, and a **Create** (or **Update**, when the macro already exists) button. It also has:
+Macros have their own options page, "Macros", nested under Espi Paladin Utils (the main page is long enough already, and scrolls). It lists each template with its name, icon, a one-line description, a preview of the macro text, and a **Create** (or **Update**, when the macro already exists) button. It also has:
 
 - a "Per-character macros" checkbox (`macroPerChar`),
 - a **Blessing** dropdown (`macroBlessing`), which chooses the spell used by the `blessing` template (stored as a spell ID, default Blessing of Might).
@@ -334,7 +334,7 @@ That is: cast on the mouseover friendly target if any, otherwise the current fri
 | `bof` | Blessing of Freedom | Standard smart-cast line. |
 | `bos` | Blessing of Sacrifice | `/cast [@mouseover,help,nodead][help,nodead] Blessing of Sacrifice` — no self fallback, since it can't target yourself. |
 | `blessing` | The blessing chosen in `macroBlessing` | Standard smart-cast line. |
-| `hs` | Holy Shock | `/cast [@mouseover,help,nodead][@mouseover,harm][help,nodead][harm][@player] Holy Shock` — heals a friendly or damages an enemy, mouseover first, then target, then self. |
+| `hs` | Holy Shock | `/cast [@mouseover,help,nodead][@mouseover,harm,nodead][help,nodead][harm][@player] Holy Shock` — heals a friendly or damages an enemy, mouseover first, then target, then self. |
 | `judge` | Judgement | `/cast Judgement` followed by `/startattack`. |
 | `hoj` | Hammer of Justice | `/cast [@mouseover,harm,nodead][] Hammer of Justice` — mouseover enemy, otherwise current target. |
 
@@ -353,6 +353,6 @@ That is: cast on the mouseover friendly target if any, otherwise the current fri
 ## 10. Known limitations
 
 - A seal dispelled mid-fight is not noticed until combat ends.
-- If the player's own cast is hidden from addons during a fight, or the UI is reloaded mid-fight, seal warnings are paused until the next seal cast or until combat ends. Auto attack warnings continue.
+- If the player's own cast is hidden from addons, or the UI is reloaded mid-fight, seal warnings are paused until the next seal cast or until buffs can be read again after combat. Auto attack warnings continue.
 - Aura watch cannot see auras in combat, so a duplicate that starts mid-fight is noticed only after combat ends. A duplicate hidden by the client is only guessed at (section 6c, hidden duplicate), so a nearby Paladin who has no aura turned on triggers the same "may be doubled" warning. With three Paladins in one party, a Paladin whose aura is hidden behind the third Paladin's copy also looks aura-less, so you can get a "may be doubled" warning while running a different aura.
 - Seal duration estimates in combat use the learned duration (or 30 seconds before one is learned), not a live read.

@@ -7,4 +7,5 @@ manual-changelog:
 ignore:
   - README.md
   - .pkgmeta
+  - CLAUDE.md
   - docs
