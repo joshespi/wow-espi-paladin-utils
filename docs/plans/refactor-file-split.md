@@ -11,11 +11,11 @@ Both sections need answers from the game first. They don't depend on each other.
 ## Drop the last global fallbacks
 
 - **Why**: the old-client branches are gone, but three one-line fallbacks to old globals stayed because nobody has confirmed the modern functions on this client.
-- **Where**: `SealCheck.lua`: `VERSION` (`GetAddOnMetadata`), `SendChat` (`SendChatMessage`), and the `PLAYER_ENTERING_WORLD` handler (`IsCurrentSpell`). `docs/SPEC.md` section 2 names all three.
-- **Proposed approach**: run `/dump C_AddOns.GetAddOnMetadata, C_ChatInfo.SendChatMessage, C_Spell.IsCurrentSpell` in game. Drop the fallback for each one that isn't nil, and update the spec line.
+- **Where**: `SealCheck.lua`: `VERSION` (`GetAddOnMetadata`), `SendChat` (`SendChatMessage`), and the `PLAYER_ENTERING_WORLD` handler (`IsCurrentSpell`). `docs/SPEC.md` section 2 names all three. Also `Options.lua`: `Slider` falls back to `_G[name .. "Low"]`, `"High"` and `"Text"` for the slider labels, which section 2 does not list.
+- **Proposed approach**: run `/dump C_AddOns.GetAddOnMetadata, C_ChatInfo.SendChatMessage, C_Spell.IsCurrentSpell` in game. Drop the fallback for each one that isn't nil, and update the spec line. For the sliders, run `/dump SealCheckSlider1.Low, SealCheckSlider1.High, SealCheckSlider1.Text`: if all three print a table, drop the `_G` lookups and keep the slider's generated name only if something still needs it. Otherwise add the lookup to the spec's list.
 - **Door**: two-way.
 - **Risks / open questions**: if one prints nil, keep its fallback.
-- **Suggested scope**: in: these three lines and the spec line. Out: the `issecretvalue` and `C_Secrets` guards.
+- **Suggested scope**: in: these three lines, the slider label lookup and the spec line. Out: the `issecretvalue` and `C_Secrets` guards.
 
 ## Check whether seal procs count as seal casts
 

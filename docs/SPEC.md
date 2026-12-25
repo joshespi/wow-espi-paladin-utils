@@ -50,7 +50,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 - **In combat**, the addon trusts only the player's own seal casts. A seal cast sets the expiry to now plus the learned duration for that seal, or 30 seconds if none has been learned.
 - Learned durations **persist across sessions** (stored in `SealCheckDB.durations`). This is intended: it means the first fight after a login already uses real durations.
 - Judgement does not consume the seal on this client and is not tracked for seal purposes.
-- If a cast arrives with a secret spell ID while in combat, or the player reloads or goes through a loading screen mid-fight, the addon is **blind**: seal warnings (NO SEAL, SEAL EXPIRING) are paused until the next seal cast is seen or an out-of-combat aura scan succeeds. If auras stay hidden after the fight, that carries into the next one. It also starts out blind at login, until the first scan or seal cast. Auto attack warnings still work while blind.
+- If a cast arrives with a secret spell ID, or the player reloads or goes through a loading screen mid-fight, the addon is **blind**: seal warnings (NO SEAL, SEAL EXPIRING) are paused until the next seal cast is seen or an out-of-combat aura scan succeeds. Out of combat, such a cast triggers a scan right away. If auras stay hidden after the fight, that carries into the next one. It also starts out blind at login, until the first scan or seal cast. Auto attack warnings still work while blind.
 - The tracked seal is cleared when the player dies. A seal dispelled mid-fight is not noticed until combat ends (known limitation).
 
 ## 4. Behaviors: warning states
@@ -353,6 +353,6 @@ That is: cast on the mouseover friendly target if any, otherwise the current fri
 ## 10. Known limitations
 
 - A seal dispelled mid-fight is not noticed until combat ends.
-- If the player's own cast is hidden from addons during a fight, or the UI is reloaded mid-fight, seal warnings are paused until the next seal cast or until buffs can be read again after combat. Auto attack warnings continue.
+- If the player's own cast is hidden from addons, or the UI is reloaded mid-fight, seal warnings are paused until the next seal cast or until buffs can be read again after combat. Auto attack warnings continue.
 - Aura watch cannot see auras in combat, so a duplicate that starts mid-fight is noticed only after combat ends. A duplicate hidden by the client is only guessed at (section 6c, hidden duplicate), so a nearby Paladin who has no aura turned on triggers the same "may be doubled" warning. With three Paladins in one party, a Paladin whose aura is hidden behind the third Paladin's copy also looks aura-less, so you can get a "may be doubled" warning while running a different aura.
 - Seal duration estimates in combat use the learned duration (or 30 seconds before one is learned), not a live read.

@@ -12,7 +12,7 @@ local S = ns.Settings
 local TOGGLES, NUMBERS, SOUND_SLOTS, SOUND_CHOICES = S.TOGGLES, S.NUMBERS, S.SOUND_SLOTS, S.SOUND_CHOICES
 local AURA_ANNOUNCE, defaults, FEEDBACK_LINKS, DONATE_LINKS = S.AURA_ANNOUNCE, S.defaults, S.FEEDBACK_LINKS, S.DONATE_LINKS
 local VERSION, ADDON_TITLE, FALLBACK_ICON, SetToggle = S.VERSION, S.ADDON_TITLE, S.FALLBACK_ICON, S.SetToggle
-local SetNumber, SetSound, SetAnnounce, SetUnlocked = S.SetNumber, S.SetSound, S.SetAnnounce, S.SetUnlocked
+local SetNumber, SetChoice, SetSound, SetUnlocked = S.SetNumber, S.SetChoice, S.SetSound, S.SetUnlocked
 local StartTest, ResetLayout, SoundLabel, FindAnnounce = S.StartTest, S.ResetLayout, S.SoundLabel, S.FindAnnounce
 local IsUnlocked, AddRefresher = S.IsUnlocked, S.AddRefresher
 
@@ -59,7 +59,6 @@ local function MakeDropdown(panel, frameName, x, y, label, choices, choiceText, 
     return dd
 end
 
--- Title and subtitle at the top of a page.
 local function MakeHeader(panel, title, subtitle)
     local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
     fs:SetPoint("TOPLEFT", 16, -16)
@@ -109,7 +108,7 @@ local function BuildMacroOptions(parent)
     MakeDropdown(panel, "SealCheckDropdownMacroBlessing", 260, -60, '"Blessing" macro casts',
         M.blessings, BlessingLabel,
         function(id) return M.CurrentBlessing() == id end,
-        function(id) M.SetBlessing(id) end,
+        function(id) SetChoice("macroBlessing", id) end,
         function() return BlessingLabel(M.CurrentBlessing()) end)
 
     -- template rows in a scroll frame
@@ -258,7 +257,7 @@ local function BuildOptions()
         AURA_ANNOUNCE,
         function(c) return c.label end,
         function(c) return FindAnnounce(db.auraAnnounce).key == c.key end,
-        SetAnnounce,
+        function(c) SetChoice("auraAnnounce", c.key) end,
         function() return FindAnnounce(db.auraAnnounce).label end)
     announceDD:EnableMouse(true)
     announceDD:SetScript("OnEnter", function(self)

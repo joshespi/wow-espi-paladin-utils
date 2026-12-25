@@ -83,7 +83,6 @@ local issecret = issecretvalue or function() return false end
 -- Dropdown choices (SOUNDKIT key, label). Entries the client lacks are dropped.
 -- TELL_MESSAGE is deliberately absent: it's the whisper sound.
 local SOUND_CHOICES = {}
-local soundLabels = {}
 for _, c in ipairs({
     { "RAID_WARNING", "Raid Warning" },
     { "MAP_PING", "Map Ping" },
@@ -98,10 +97,17 @@ for _, c in ipairs({
 }) do
     if SOUNDKIT and SOUNDKIT[c[1]] then
         SOUND_CHOICES[#SOUND_CHOICES + 1] = { key = c[1], label = c[2] }
-        soundLabels[#soundLabels + 1] = c[2]
     end
 end
-local SOUND_LABELS = table.concat(soundLabels, " | ")   -- "Raid Warning | Map Ping | ...", for slash usage text
+
+-- One field of every choice, joined, for slash usage text.
+local function JoinField(choices, field, sep)
+    local out = {}
+    for i, c in ipairs(choices) do out[i] = c[field] end
+    return table.concat(out, sep)
+end
+local SOUND_LABELS = JoinField(SOUND_CHOICES, "label", " | ")   -- "Raid Warning | Map Ping | ..."
+local ANNOUNCE_KEYS = JoinField(AURA_ANNOUNCE, "key", "|")      -- "self|party|say"
 
 -- The entry of choices ({ key, label } entries) with this exact key, or nil.
 local function FindChoice(key, choices)
@@ -109,10 +115,6 @@ local function FindChoice(key, choices)
         if c.key == key then return c end
     end
 end
-
-local announceKeys = {}
-for _, c in ipairs(AURA_ANNOUNCE) do announceKeys[#announceKeys + 1] = c.key end
-local ANNOUNCE_KEYS = table.concat(announceKeys, "|")   -- "self|party|say", for slash usage text
 
 local function FindAnnounce(key)
     return FindChoice(key, AURA_ANNOUNCE) or AURA_ANNOUNCE[1]   -- unknown value acts as "Only me"
@@ -210,19 +212,21 @@ local function SetEvent(frame, event, on, ...)
     end
 end
 
--- True while the client says auras can't be read.
-local function AurasHidden()
-    return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() or false
-end
-
--- Reads unit's helpful aura number i. Returns true, aura (nil past the last one),
--- or false if it can't be read. Reading a hidden aura is an error, not a secret
--- value, hence the pcall.
-local function ReadBuff(unit, i)
-    local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
-    if not ok or issecret(aura) then return false end
-    if aura and issecret(aura.name) then return false end
-    return true, aura
+-- Calls visit(aura) for each helpful buff on unit until it returns non-nil, and
+-- returns that. Otherwise true at the end of the list, false if auras can't be read.
+-- Reading a hidden aura is an error, not a secret value, hence the check and the pcall.
+local function ForEachBuff(unit, visit)
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return false end
+    local i = 1
+    while true do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
+        if not ok or issecret(aura) then return false end
+        if not aura then return true end
+        if issecret(aura.name) then return false end
+        local result = visit(aura)
+        if result ~= nil then return result end
+        i = i + 1
+    end
 end
 
 -- for the other files (db is set at login, so it's handed out through a function)
@@ -234,8 +238,7 @@ ns.IsKnown = IsKnown
 ns.SendChat = SendChat
 ns.InInstanceGroup = InInstanceGroup
 ns.SetEvent = SetEvent
-ns.AurasHidden = AurasHidden
-ns.ReadBuff = ReadBuff
+ns.ForEachBuff = ForEachBuff
 ns.JUDGE_MSG = JUDGE_MSG
 
 -- The soft cue, throttled; also used by AuraWatch.lua.
@@ -420,7 +423,7 @@ local refreshers = {}
 local function RefreshOptions()
     for _, r in ipairs(refreshers) do r() end
 end
-ns.RefreshOptions = RefreshOptions   -- Macros.lua calls this after creating/updating
+ns.RefreshOptions = RefreshOptions
 
 local NUMBERS = {
     { key = "size",        cmd = "size",   lo = 16, hi = 256, step = 4,   fmt = "%d px",  onChange = ApplyLayout,
@@ -489,15 +492,14 @@ local function SetToggle(key, v)
     Update()
 end
 
-local function SetSound(key, choice)
-    db[key] = choice.key
-    PlayChoice(choice.key)   -- preview
+local function SetChoice(key, value)
+    db[key] = value
     RefreshOptions()
 end
 
-local function SetAnnounce(choice)
-    db.auraAnnounce = choice.key
-    RefreshOptions()
+local function SetSound(key, choice)
+    SetChoice(key, choice.key)
+    PlayChoice(choice.key)   -- preview
 end
 
 local function SetUnlocked(v)
@@ -534,8 +536,8 @@ ns.Settings = {
     FALLBACK_ICON = FALLBACK_ICON,
     SetToggle = SetToggle,
     SetNumber = SetNumber,
+    SetChoice = SetChoice,
     SetSound = SetSound,
-    SetAnnounce = SetAnnounce,
     SetUnlocked = SetUnlocked,
     StartTest = StartTest,
     ResetLayout = ResetLayout,
@@ -548,28 +550,21 @@ ns.Settings = {
 -- When the active seal ends: 0 = no seal, math.huge = no expiry, nil = auras
 -- unreadable. Also learns the seal's duration and icon.
 local function ReadSealExpiry()
-    if AurasHidden() then return nil end
     local expires = 0
-    local i = 1
-    while true do
-        local ok, aura = ReadBuff("player", i)
-        if not ok then return nil end
-        if not aura then break end
-        if IsSeal(aura.name) then
-            local dur, exp = aura.duration, aura.expirationTime
-            if issecret(dur) or issecret(exp) then return nil end
-            if dur and dur > 0 then
-                db.durations[aura.name] = dur
-                expires = exp
-            else
-                expires = math.huge
-            end
-            SetIcon(aura.icon)
-            break
+    local readable = ForEachBuff("player", function(aura)
+        if not IsSeal(aura.name) then return nil end
+        local dur, exp = aura.duration, aura.expirationTime
+        if issecret(dur) or issecret(exp) then return false end
+        if dur and dur > 0 then
+            db.durations[aura.name] = dur
+            expires = exp
+        else
+            expires = math.huge
         end
-        i = i + 1
-    end
-    return expires
+        SetIcon(aura.icon)
+        return true
+    end)
+    return readable and expires or nil
 end
 
 -- Only trusted out of combat. Auras can stay secret past combat lockdown (e.g.
@@ -594,8 +589,9 @@ end
 -- Returns true if the cast changed tracked state.
 local function OnCast(spellID)
     if issecret(spellID) then
-        if not inCombat then return false end
+        -- may have been a seal; out of combat a scan can settle it right away
         blind = true
+        ScanAuras()
         return true
     end
     local name = SpellName(spellID)
@@ -710,7 +706,6 @@ end)
 
 local function OnOff(v) return v and "on" or "off" end
 
--- Slash toggle: flip, print the new state.
 local function FlipToggle(t)
     SetToggle(t.key, not db[t.key])
     Print(t.chat .. " " .. OnOff(db[t.key]))
@@ -802,7 +797,7 @@ SlashCmdList.SEALCHECK = function(msg)
         elseif sub == "announce" then
             local c = MatchChoice(rest, AURA_ANNOUNCE)
             if c then
-                SetAnnounce(c)
+                SetChoice("auraAnnounce", c.key)
                 Print("aura announce set to " .. c.label)
             else
                 if rest ~= "" then Print("unknown choice: " .. rest) end

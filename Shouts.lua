@@ -47,10 +47,8 @@ local function DIAnnounce(destName)
     SendChat(named and DI_MSG:format(destName) or DI_MSG_NONAME, channel)
 end
 
--- Combat log: shout when one of our own Judgements crits, announce our Divine Intervention casts.
--- Own frame, registered only while the addon and the judge shout or DI announce are on: the
--- combat log fires constantly and most users leave these off.
--- Cheap sub-event and setting checks run first; most events stop there.
+-- The combat log fires constantly, so it gets its own frame, registered only while
+-- needed (see Apply), and the cheap checks run first.
 local combatLogFrame = CreateFrame("Frame")
 local playerGUID   -- set by Apply, before the frame can see any event
 combatLogFrame:SetScript("OnEvent", function()
@@ -69,9 +67,8 @@ combatLogFrame:SetScript("OnEvent", function()
     end
 end)
 
--- The client blocks (un)registering the combat log from addon code at times
--- (e.g. on login), so only touch it when the state actually has to change:
--- with both options off, which is the default, it's never touched.
+-- With both options off, which is the default, the combat log is never touched:
+-- the client can block that call (e.g. on login).
 local function Apply()
     local db = ns.GetDB()
     playerGUID = UnitGUID("player")

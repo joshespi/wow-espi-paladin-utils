@@ -15,9 +15,8 @@
 local _, ns = ...
 
 local issecret, Print, SpellName = ns.issecret, ns.Print, ns.SpellName   -- set by SealCheck.lua, which loads first
-local AurasHidden, ReadBuff = ns.AurasHidden, ns.ReadBuff
-local IsKnown, SetEvent, SendChat = ns.IsKnown, ns.SetEvent, ns.SendChat
-local InInstanceGroup = ns.InInstanceGroup
+local ForEachBuff, IsKnown, SetEvent = ns.ForEachBuff, ns.IsKnown, ns.SetEvent
+local SendChat, InInstanceGroup = ns.SendChat, ns.InInstanceGroup
 
 -- Rank 1 IDs; aura buff names don't include the rank. Filled into the name
 -- tables at Init. Order is the order of the "free" list.
@@ -62,7 +61,7 @@ local lastAnnounce = -ANNOUNCE_GAP
 local eventFrame = CreateFrame("Frame")
 local auraFrames = {}
 
-local function LearnNames()
+local function LearnAuraNames()
     for _, id in ipairs(AURA_SPELL_IDS) do
         local name = SpellName(id)
         if name then
@@ -108,23 +107,15 @@ end
 -- Adds "caster GUID -> aura ID" for every Paladin aura buff on unit.
 -- Returns false if anything was secret or the read failed.
 local function ReadUnitAuras(unit, sources)
-    local i = 1
-    while true do
-        local ok, aura = ReadBuff(unit, i)
-        if not ok then return false end
-        if not aura then return true end
+    return ForEachBuff(unit, function(aura)
         local id = AURA_BY_NAME[aura.name]
-        if id then
-            local src = aura.sourceUnit
-            if issecret(src) then return false end
-            if src then
-                local guid = UnitGUID(src)
-                if issecret(guid) then return false end
-                if guid then sources[guid] = id end
-            end
-        end
-        i = i + 1
-    end
+        if not id then return nil end
+        local src = aura.sourceUnit
+        if issecret(src) then return false end
+        local guid = src and UnitGUID(src)
+        if issecret(guid) then return false end
+        if guid then sources[guid] = id end
+    end)
 end
 
 -- The other Paladins in the party; nil if anything is secret. Snapshot adds
@@ -152,9 +143,8 @@ end
 -- Reads the party's auras and fills in aura and inRange for each of pals.
 -- Callers check InCombat() first: neither may be read in combat.
 -- Returns nil if anything is hidden or secret, otherwise
--- { mine = id|nil, pals = pals, running = { [id] = true } }.
+-- { mine = id|nil, running = { [id] = true } }.
 local function Snapshot(pals)
-    if AurasHidden() then return nil end
     local playerGUID = UnitGUID("player")
     if issecret(playerGUID) then return nil end
 
@@ -171,7 +161,7 @@ local function Snapshot(pals)
     local running = {}
     for _, id in pairs(sources) do running[id] = true end
     if mine then running[mine] = true end
-    return { mine = mine, pals = pals, running = running }
+    return { mine = mine, running = running }
 end
 
 -- Known auras nobody in the party is running, short names, comma separated.
@@ -199,7 +189,7 @@ end
 -- local warning shows. A message held back only by ANNOUNCE_GAP is marked
 -- waiting, and Scan retries it once the gap has passed and the
 -- duplicate is showing in range.
-local function Announce(p, id, rec, free)
+local function Announce(p, id, rec, snap)
     if rec.announced then return end
     local mode = ns.GetDB().auraAnnounce
     local channel
@@ -218,6 +208,7 @@ local function Announce(p, id, rec, free)
         return
     end
     local msg = string.format("%s and I are both on %s.", p.name, AURA_NAME[id])
+    local free = FreeList(snap)
     if free ~= "" then msg = msg .. " Free: " .. free .. "." end
     SendChat(msg, channel)
     rec.announced, rec.waiting = true, nil
@@ -304,7 +295,7 @@ Scan = function()
 
     local now = GetTime()
     local nextPartners = {}
-    for _, p in ipairs(snap.pals) do
+    for _, p in ipairs(pals) do
         local old = partners[p.guid] or {}
         local key, since = Classify(p, snap.mine, old, now)
         if since and now - since < GUESS_DELAY then
@@ -328,7 +319,7 @@ Scan = function()
             if isNew then Warn(p, snap.mine, snap) end
             -- key is only remembered while their aura looks hidden; announce what this scan saw
             if p.inRange and p.aura == snap.mine and (isNew or rec.waiting) then
-                Announce(p, snap.mine, rec, FreeList(snap))
+                Announce(p, snap.mine, rec, snap)
                 if rec.waiting then
                     ScheduleRecheck(lastAnnounce + ANNOUNCE_GAP - now + 0.1)
                 end
@@ -416,11 +407,11 @@ local function List()
         Print("not in a group")
         return
     end
-    if #snap.pals == 0 then
+    if #pals == 0 then
         Print("no other Paladins in your party")
         return
     end
-    for _, p in ipairs(snap.pals) do
+    for _, p in ipairs(pals) do
         local s = p.aura and AURA_NAME[p.aura] or (p.inRange and "none seen" or "out of range")
         Print(string.format("  %s: %s", p.name, s))
     end
@@ -428,7 +419,7 @@ end
 
 -- Called by SealCheck.lua on every PLAYER_ENTERING_WORLD (Paladins only).
 local function Init()
-    LearnNames()   -- each time, in case a name wasn't cached yet
+    LearnAuraNames()   -- each time, in case a name wasn't cached yet
     ready = true
     Apply()
 end

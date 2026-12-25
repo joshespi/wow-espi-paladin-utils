@@ -79,11 +79,6 @@ local function SpellIcon(id)
     if not issecret(tex) and tex then return tex end
 end
 
-local function SetBlessing(id)
-    ns.GetDB().macroBlessing = id
-    ns.RefreshOptions()   -- updates the dropdown text and the blessing row
-end
-
 local function CurrentBlessing()
     local id = ns.GetDB().macroBlessing
     for _, b in ipairs(BLESSINGS) do
@@ -244,5 +239,4 @@ ns.Macros = {
     Info = Info,
     List = List,
     CurrentBlessing = CurrentBlessing,
-    SetBlessing = SetBlessing,
 }
