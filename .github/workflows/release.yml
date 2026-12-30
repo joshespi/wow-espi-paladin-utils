@@ -9,10 +9,17 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+
   release:
+    needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      # pinned: this job can write to the repo and gets the CurseForge key
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Check release metadata

@@ -4,7 +4,7 @@ This document describes the intended behavior of the addon (internally named **S
 
 ## 1. Purpose and scope
 
-Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the player, in combat, when no Seal is active. Alongside that it warns about missing or failing auto attacks, can optionally shout on Judgement crits, can optionally announce Divine Intervention to the group, warns when another Paladin in your party runs the same aura as you (section 6c), and can create a set of default smart-cast macros on request (section 9).
+Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the player, in combat, when no Seal is active. Alongside that it warns about missing or failing auto attacks, can optionally shout on Judgement crits, can optionally announce Divine Intervention to the group, warns when you fight with no aura on (section 4) or another Paladin in your party runs the same aura as you (section 6c), and can create a set of default smart-cast macros on request (section 9).
 
 ### Supported client
 
@@ -21,9 +21,9 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 ## 2. Constraints
 
-- **Client API only as available on the target client.** Older API variants are not supported. The only fallbacks to old globals are for `GetAddOnMetadata`, `SendChatMessage` and `IsCurrentSpell`.
+- **Client API only as available on the target client.** Older API variants are not supported. There are no fallbacks to old globals.
 - **No hidden buff reads in combat.** In combat, buffs and many event values are "secret". The addon must never read player auras in combat, and must treat any secret value as unusable (skip it, never error on it). Aura scanning happens only out of combat. This includes aura watch (section 6c), which never reads auras in combat.
-- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat or during a test preview. The combat log is registered only while the addon is enabled and the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update. The addon registers or unregisters it only when that state actually changes, because the client can block the call at login; with both options off it never touches the combat log at all.
+- **Low CPU.** The per-tick work (`OnTick` / `Update`) must stay cheap. The ticker runs at most every 0.2 s and only while in combat, during a test or a preview of every warning, or out of combat while the pre-pull seal check applies (section 4: `prepull` on, in a dungeon or raid, living enemy targeted). It stops when the target is cleared or dies. The combat log is registered only while the addon is enabled and the judge shout or the Divine Intervention announce is on (on their own shared frame), so it costs nothing when both are off and never triggers a warning-frame update. The addon registers or unregisters it only when that state actually changes, because the client can block the call at login; with both options off it never touches the combat log at all.
 - **Paladin only.** The class check happens at login. All state and events are set up only for Paladins.
 - **Macros are never touched in combat** and never created automatically (section 9).
 
@@ -41,7 +41,10 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 | `PLAYER_DEAD` | Forgets the tracked seal. |
 | `GROUP_ROSTER_UPDATE`, `UNIT_AURA` (player, `party1`–`party4`), `UPDATE_SHAPESHIFT_FORM`, `PLAYER_REGEN_ENABLED` | Aura watch only (section 6c): triggers a debounced out-of-combat scan. `GROUP_ROSTER_UPDATE` is registered while `auraWatch` and the addon are on (so joining a group is noticed); the others only while the player is also in a group. |
 | `UPDATE_MACROS` | Refreshes the Macros options page (only while it is shown), so Create/Update labels stay right when macros change elsewhere. |
-| Mount and vehicle state, target state | Hiding, and deciding whether an auto attack is expected. |
+| Mount and vehicle state | Hiding. |
+| Target state | Deciding whether an auto attack is expected, and whether seal warnings apply (`sealNeedsTarget` and `prepull`, section 4). |
+| Instance type | The pre-pull check (section 4). |
+| Shapeshift form (stance bar) | Your own aura, for NO AURA (section 4) and aura watch (section 6c). |
 
 ### Seal tracking rules
 
@@ -49,6 +52,7 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 - **Out of combat**, the aura scan is authoritative. It records the active seal's expiry and icon, and stores that seal's real duration in `SealCheckDB.durations` (keyed by seal name). A seal with no duration counts as having no expiry. If any aura value is secret, the scan stops without changing state and is tried again every 5 seconds until it succeeds or combat starts.
 - **In combat**, the addon trusts only the player's own seal casts. A seal cast sets the expiry to now plus the learned duration for that seal, or 30 seconds if none has been learned.
 - Learned durations **persist across sessions** (stored in `SealCheckDB.durations`). This is intended: it means the first fight after a login already uses real durations.
+- Seal of Command's extra damage (spell ID 20424) arrives as a cast with the seal's own name. It is ignored, so a proc never renews the tracked seal.
 - Judgement does not consume the seal on this client and is not tracked for seal purposes.
 - If a cast arrives with a secret spell ID, or the player reloads or goes through a loading screen mid-fight, the addon is **blind**: seal warnings (NO SEAL, SEAL EXPIRING) are paused until the next seal cast is seen or an out-of-combat aura scan succeeds. Out of combat, such a cast triggers a scan right away. If auras stay hidden after the fight, that carries into the next one. It also starts out blind at login, until the first scan or seal cast. Auto attack warnings still work while blind.
 - The tracked seal is cleared when the player dies. A seal dispelled mid-fight is not noticed until combat ends (known limitation).
@@ -59,56 +63,98 @@ Espi Paladin Utils is a small Paladin-only addon. Its main job is to warn the pl
 
 | State | Text | Appearance | Trigger |
 |---|---|---|---|
-| NO SEAL | `NO SEAL` | Red, pulsing, last-used seal icon | In combat, past the grace period, not blind, and the tracked seal has expired or is absent. |
-| SEAL EXPIRING | `SEAL EXPIRING` plus a whole-second countdown on the icon | Yellow, last-used seal icon | Seal not yet expired and `warnTime > 0` and remaining time is at most `warnTime`. Not gated by the grace period. |
+| NO SEAL | `NO SEAL` | Red, pulsing, last-used seal icon | In combat, past the grace period, not blind, and the tracked seal has expired or is absent. With `sealNeedsTarget` on, also needs an enemy target (see below). |
+| SEAL EXPIRING | `SEAL EXPIRING` plus a whole-second countdown on the icon | Yellow, last-used seal icon | Seal not yet expired and `warnTime > 0` and remaining time is at most `warnTime`. Not gated by the grace period. In combat with `sealNeedsTarget` on, also needs an enemy target. Also shown by the pre-pull check. |
+| Pre-pull NO SEAL | `NO SEAL` | Yellow, not pulsing, last-used seal icon | The pre-pull check applies (see below) and the tracked seal has expired or is absent. |
 | NO AUTO ATTACK | `NO AUTO ATTACK` | Orange, melee icon | See below. |
 | TOO FAR | `TOO FAR` | Orange, melee icon | Auto attack is on, a recent "too far away" swing error, and the same preconditions as NO AUTO ATTACK. |
 | FACE TARGET | `FACE TARGET` | Orange, melee icon | Auto attack is on, a recent "wrong way" swing error, and the same preconditions. |
+| NO AURA | `NO AURA` | Orange, Devotion Aura icon | `noAura` is on, in combat, past the grace period, and the player surely has no Paladin aura on (see below). |
 | Unlocked | `DRAG ME` | Green | The icon is unlocked (not a warning; shown only if nothing else applies). |
 | Test | Same as NO SEAL | Red, pulsing | `/seal test` or the panel's Test button, for 3 seconds. |
+| Preview all | Each warning above in turn, in table order (not Unlocked) | As that warning | `/seal test all` or the panel's Preview all button, 3 seconds each. Out of combat only. |
 
 The icon for seal states is the player's last seen seal icon (saved as `lastIcon`), or a default lightning icon if none has been seen.
 
+### Preview all
+
+- Shows NO SEAL, SEAL EXPIRING, pre-pull NO SEAL, NO AUTO ATTACK, TOO FAR, FACE TARGET and NO AURA, in that order, 3 seconds each, each with its normal sound (following the sound settings). SEAL EXPIRING shows a made-up countdown, not the real seal timer.
+- Refused in combat with a chat message, and stopped as soon as combat starts, so it never hides or silences a real warning.
+- Starting the test during a preview ends the preview, and starting a preview during the test ends the test. Starting a preview again restarts it from the first warning.
+- Like the test, it works while the addon is disabled.
+
+### Enemy target
+
+Two settings depend on having an enemy target: a target that exists, can be attacked and is alive.
+
+- **`sealNeedsTarget`** (off by default): in combat, NO SEAL and SEAL EXPIRING are shown only with an enemy target. Lower-priority warnings are still evaluated. It is meant for healers, but does not look at talents or role.
+- **`prepull`** (off by default): see below.
+
+### Pre-pull seal check
+
+With `prepull` on, the seal is also checked out of combat, while all of these hold:
+
+- the player is in a dungeon or raid (instance type `party` or `raid`, so not a battleground or the open world),
+- the player has an enemy target,
+- the addon is not blind,
+- nothing under Global suppression applies.
+
+With no seal it shows the yellow pre-pull NO SEAL; with a seal inside `warnTime` it shows SEAL EXPIRING. Casting a seal or clearing the target removes the warning. When combat starts the normal combat rules take over, so NO SEAL turns red after the grace period and plays the alert sound. Only seals are checked, not auras or blessings.
+
 ### Global suppression
 
-Any combat state is suppressed (no warning shown) when any of these is true:
+Any combat or pre-pull state is suppressed (no warning shown) when any of these is true:
 
 - the addon is disabled (`enabled` off),
-- the player is not in combat,
 - the player is dead or a ghost,
 - `hideMounted` is on and the player is mounted,
 - `hideVehicle` is on and the player is in a vehicle.
+
+The combat states also need the player to be in combat, and the pre-pull states need the player to be out of combat.
 
 ### Priority order
 
 When several warnings could apply, exactly one is shown. This order is intended:
 
 1. **Test mode** (while the 3-second preview runs) — always shows the NO SEAL visuals, regardless of combat.
-2. **NO SEAL** / **SEAL EXPIRING** (mutually exclusive; one or the other, never both).
-3. **NO AUTO ATTACK**.
-4. **TOO FAR** / **FACE TARGET** (the most recent swing error decides which).
-5. **Unlocked** (`DRAG ME`), only if none of the above applies.
+2. **Preview all** (out of combat only, so it never competes with the real warnings below).
+3. **NO SEAL** / **SEAL EXPIRING** (mutually exclusive; one or the other, never both). Out of combat, the pre-pull NO SEAL / SEAL EXPIRING takes this place.
+4. **NO AUTO ATTACK**.
+5. **TOO FAR** / **FACE TARGET** (the most recent swing error decides which).
+6. **NO AURA**.
+7. **Unlocked** (`DRAG ME`), only if none of the above applies.
 
 ### Auto attack warnings (NO AUTO ATTACK, TOO FAR, FACE TARGET)
 
 These all require `attackAlert` on. They are evaluated only when:
 
 - the grace period has passed,
-- the player has a target that exists, is attackable, is alive, and is in combat.
+- the player has an enemy target (as above) that is in combat.
 
 Then:
 
 - If the player is **not auto attacking**, NO AUTO ATTACK is shown, after a **debounce of 0.5 seconds** of continuously being in that condition (so a swing toggling on does not flash the cue). During the debounce, nothing is shown, and the lower-priority range/facing warnings are not shown either.
 - If the player **is** auto attacking and a swing error arrived within the last **3 seconds**, TOO FAR or FACE TARGET is shown. The warning lapses 3 seconds after the last error unless the error repeats, and is cleared immediately when the target changes, auto attack stops, or combat ends.
 
+### No-aura warning (NO AURA)
+
+On by default (`noAura`). It shows in combat, solo or grouped, when no higher-priority warning applies.
+
+- It reads only the shapeshift form (`GetShapeshiftForm`), never buffs, so it is safe in combat. It shows only when the form is readable and is 0, and the player knows at least one Paladin aura. A hidden or missing value never shows the warning.
+- It works while the addon is blind about seals, and does not depend on `auraWatch`.
+- It is held back during the 0.5-second NO AUTO ATTACK debounce.
+- It does not suggest which aura to use.
+
 ### Grace period
 
-For `grace` seconds after combat starts, NO SEAL and all auto attack warnings are held back (so the player can cast an opening seal). SEAL EXPIRING is not held back.
+For `grace` seconds after combat starts, NO SEAL, NO AURA and all auto attack warnings are held back (so the player can cast an opening seal). SEAL EXPIRING is not held back.
 
 ### Sound rules
 
-- **Alert sound** (`alertSound`) plays for NO SEAL only, when `sound` is on: once when the state first appears, and again every `repeatEvery` seconds while it remains, if `repeatEvery > 0`. The test preview plays it too (if `sound` is on).
-- **Soft sound** (`softSound`) is a one-shot cue for every other warning (SEAL EXPIRING, NO AUTO ATTACK, TOO FAR, FACE TARGET), played when `soundOther` is on and the state changes into that warning. It is rate-limited to at most once per 2 seconds so flapping states do not spam. It is not played for the unlocked display.
+- **Alert sound** (`alertSound`) plays for the in-combat NO SEAL only, when `sound` is on: once when the state first appears, and again every `repeatEvery` seconds while it remains, if `repeatEvery > 0`. The test preview plays it too (if `sound` is on). While `sealNeedsTarget` is on it plays at most once every 2 seconds, `repeatEvery` included, so switching targets does not spam it; the test and Preview all are exempt.
+- **Soft sound** (`softSound`) is a one-shot cue for every other warning (SEAL EXPIRING, NO AUTO ATTACK, TOO FAR, FACE TARGET, NO AURA), played when `soundOther` is on and the state changes into that warning. It is rate-limited to at most once per 2 seconds so flapping states do not spam. It is not played for the unlocked display.
+- **NO AURA** uses the soft sound once per fight, even if other warnings interrupt it. If the 2-second limit blocks the sound, it plays as soon as the limit allows, while NO AURA is still showing.
+- **Pre-pull warnings** use the soft sound (when `soundOther` is on), but with their own limit instead: at most once every 30 seconds for both pre-pull warnings together. It is separate from the 2-second limit, so a pre-pull cue never mutes a combat one, and SEAL EXPIRING carried from before the pull into combat plays the normal soft sound.
 - Sounds play on the Master channel. An unknown or missing sound key falls back to that setting's default.
 - Choosing a sound (panel or command) previews it.
 
@@ -201,6 +247,23 @@ Prints your own aura (or "none"), then each Paladin in your party and their aura
 
 All settings live in the saved variable `SealCheckDB`. Missing keys are filled from the defaults at login; existing values are kept. Number values set through the panel or commands are rounded to the step and clamped to the range. Every change goes through one path, so the panel and the slash commands stay in sync and the icon updates immediately.
 
+### Panel layout
+
+The main page groups its controls under headings, in this order:
+
+| Heading | Controls, in order |
+|---|---|
+| General | `enabled`, `hideMounted`, `hideVehicle` |
+| Seal | `warnTime`, `grace`, `sealNeedsTarget`, `prepull` |
+| Auto attack | `attackAlert` |
+| Auras | `auraWatch`, `auraAnnounce`, `noAura` |
+| Shouts and announcements | `judgeShout`, `judgeCooldown`, `diAnnounce` |
+| Sounds | `sound`, `alertSound`, `repeatEvery`, `soundOther`, `softSound` |
+| Icon | `size`, then the panel buttons |
+| Feedback and donations | The links |
+
+Every control on the main page has a tooltip. A setting whose group is unknown is not shown, and a chat message at login says so.
+
 ### Toggles
 
 | Key | Default | Panel control | Command |
@@ -208,12 +271,15 @@ All settings live in the saved variable `SealCheckDB`. Missing keys are filled f
 | `enabled` | `true` | "Enable Espi Paladin Utils" checkbox | `/seal toggle` |
 | `sound` | `true` | "Play warning sound" | `/seal sound` |
 | `soundOther` | `true` | "Soft sound for other warnings" | `/seal sound2` |
+| `sealNeedsTarget` | `false` | "Only warn about seals when an enemy is targeted" | `/seal needtarget` |
+| `prepull` | `false` | "Warn about a missing seal before the pull" | `/seal prepull` |
 | `attackAlert` | `true` | "Warn when not auto attacking or swings can't land" | `/seal attack` |
 | `hideMounted` | `true` | "Hide while mounted" | `/seal mounted` |
 | `hideVehicle` | `true` | "Hide while in a vehicle" | `/seal vehicle` |
 | `judgeShout` | `false` | `Say "BIG DAM JUDGE!" on Judgement crits` | `/seal judge` |
 | `diAnnounce` | `false` | "Announce Divine Intervention to your group" | `/seal di` |
 | `auraWatch` | `true` | "Warn when another Paladin in your party runs the same aura" | `/seal auras` |
+| `noAura` | `true` | "Warn when you have no aura on in combat" | `/seal noaura` |
 
 ### Numbers
 
@@ -248,7 +314,7 @@ With no or an unknown value, the command prints the current choice and the valid
 
 | Key | Default | Set by |
 |---|---|---|
-| `point` | `{ "CENTER", "UIParent", "CENTER", 0, 180 }` | Dragging the icon while unlocked. Restored by the panel's "Reset position" button and `/seal reset`. |
+| `point` | `{ "CENTER", "UIParent", "CENTER", 0, 180 }` | Dragging the icon while unlocked. Restored by the panel's "Reset position" button and `/seal reset`, and by a reset of all settings. |
 | `durations` | `{}` | Learned automatically by the out-of-combat aura scan, keyed by seal name. Persists across sessions. Listed by `/seal status`. Not user-editable through any control. |
 | `lastIcon` | (not in defaults; absent until a seal is seen) | Set automatically from the last seal seen. Not user-editable. |
 | `macroPerChar` | `true` | "Per-character macros" checkbox on the Macros options page (section 9). |
@@ -256,11 +322,15 @@ With no or an unknown value, the command prints the current choice and the valid
 
 `/seal reset` and the panel's "Reset position" button restore `point` and `size` only. They do not reset any other setting.
 
+`/seal resetall` and the panel's "Reset all settings" button ask for confirmation, then put every setting back to its default, including the position, the size and the Macros page settings, and lock the icon. `durations` and `lastIcon` are kept.
+
 ### Panel buttons
 
 - **Unlock / Lock**: toggles dragging of the icon (the unlocked state shows `DRAG ME`). Commands: `/seal unlock`, `/seal lock`.
 - **Test**: shows the NO SEAL preview for 3 seconds. Command: `/seal test`.
+- **Preview all**: shows every warning in turn (section 4). Command: `/seal test all`.
 - **Reset position**: see above.
+- **Reset all settings**: see above. Command: `/seal resetall`.
 
 ### Links
 
@@ -275,10 +345,12 @@ The options panel shows copyable feedback and donation links, and `/seal discord
 | `config` (or `options`) | Open the options panel. |
 | `unlock` / `lock` | Allow / stop moving the icon. |
 | `test` | Preview the NO SEAL alert for 3 seconds. |
-| `toggle`, `sound`, `sound2`, `attack`, `mounted`, `vehicle`, `judge`, `di` | Flip the matching toggle and print its new state. |
+| `test all` | Preview every warning in turn, 3 seconds each. Refused in combat. |
+| `toggle`, `sound`, `sound2`, `needtarget`, `prepull`, `attack`, `mounted`, `vehicle`, `noaura`, `judge`, `di` | Flip the matching toggle and print its new state. |
 | `size`, `warn`, `repeat`, `grace`, `judgecd` `<n>` | Set the matching number (clamped); no valid number prints the current value and usage. |
 | `alertsound`, `softsound` `<name>` | Set the matching sound (and preview it). |
 | `reset` | Reset position and size. |
+| `resetall` | Reset all settings, after a confirmation. Learned durations are kept. |
 | `status` | Print version, enabled state, tracked seal state (none / no expiry / estimated time left / expired, plus "blind until a seal cast or readable buffs" while blind), judge shout state, Divine Intervention announce state, aura watch state with the aura announce choice (`aura watch: on, also tell: Only me`), and every learned duration. |
 | `auras` | Toggle aura watch and print its new state. |
 | `auras announce <self\|party\|say>` | Set where aura duplicates are also announced. |

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+- Added: **NO AURA** warning, on by default. It shows when you're in combat with no Paladin aura on and no other warning is showing, and its sound plays once per fight. Turn it off with `/seal noaura`, or under Auras in the options panel.
+- Added: optional pre-pull seal check, off by default (`/seal prepull`, or the options panel). In a dungeon or raid, targeting an enemy before the fight shows a yellow warning if your seal is missing or about to expire.
+- Added: optional quieter seal warnings for healers, off by default (`/seal needtarget`, or the options panel). In combat, NO SEAL and SEAL EXPIRING show only while a living enemy is targeted.
+- Added: `/seal test all` and a Preview all button show every warning in turn.
+- Added: `/seal resetall` and a Reset all settings button put every setting back to its default, after asking first. Learned seal durations are kept.
+- Changed: the options page is grouped under headings, and every control on it has a tooltip.
+- Fixed: Seal of Command's extra damage no longer counts as casting the seal, so SEAL EXPIRING and NO SEAL show on time.
+
 ## 1.2.3
 
 - Fixed: disabling the addon now also turns off the Judgement shout and the Divine Intervention announce.

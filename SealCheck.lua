@@ -1,4 +1,4 @@
--- SealCheck: in-combat "no seal" warning for WoW Forever.
+-- SealCheck: "no seal" warning for WoW Forever, in combat and optionally before the pull.
 -- Buffs are secret in combat, so seal state comes from:
 --   out of combat: real aura scan (also learns each seal's duration + icon)
 --   in combat:     your own seal casts + learned duration
@@ -21,17 +21,24 @@ local SEAL_SPELL_IDS = {
     20166, -- Seal of Wisdom
 }
 local SEAL_NAMES = {}
+-- Seal procs the client reports as casts under the seal's own name. They don't renew the seal.
+local SEAL_PROC_IDS = {
+    [20424] = true, -- Seal of Command's extra damage
+}
 local JUDGE_MSG = "BIG DAM JUDGE!"
 local DEFAULT_DURATION = 30
 local TICK = 0.2
 local TEST_SECS = 3
 local FALLBACK_ICON = "Interface\\Icons\\Ability_ThunderBolt"
 local ATTACK_ICON = "Interface\\Icons\\Ability_MeleeDamage"
+local AURA_ICON = "Interface\\Icons\\Spell_Holy_DevotionAura"
 local AUTO_ATTACK_ID = 6603
 local AURA_RETRY = 5    -- seconds between scan attempts while auras are unreadable out of combat
 local SWING_HOLD = 3    -- seconds a failed-swing warning stays up after the last error
 local NOATTACK_DELAY = 0.5  -- seconds not swinging before the cue shows
 local SOFT_COOLDOWN = 2     -- min seconds between soft cues, so flapping states don't spam
+local ALERT_COOLDOWN = 2    -- min seconds between alert sounds while sealNeedsTarget is on
+local PREPULL_COOLDOWN = 30 -- min seconds between pre-pull cues, so tabbing through a pack stays quiet
 
 -- Red error text the client prints when an auto-attack swing can't land.
 local SWING_ERRORS = {}
@@ -41,7 +48,7 @@ if ERR_BADATTACKFACING then SWING_ERRORS[ERR_BADATTACKFACING] = "facing" end  --
 local defaults = {
     enabled = true,
     sound = true,
-    soundOther = true,   -- soft one-shot cue for expiring / no attack / range / facing
+    soundOther = true,   -- soft one-shot cue for every warning except the in-combat NO SEAL
     alertSound = "RAID_WARNING",  -- SOUNDKIT key for the "no seal" alert
     softSound = "MAP_PING",       -- SOUNDKIT key for the soft cues
     size = 64,
@@ -50,6 +57,8 @@ local defaults = {
     repeatEvery = 0,     -- re-ping sound every N sec while unsealed, 0 = off
     attackAlert = true,  -- warn when in combat but not auto attacking
     grace = 1,           -- seconds after combat start before alerting
+    sealNeedsTarget = false, -- seal warnings in combat only while an enemy is targeted
+    prepull = false,     -- check the seal out of combat too, in a dungeon or raid with an enemy targeted
     hideMounted = true,
     hideVehicle = true,
     judgeShout = false,  -- say JUDGE_MSG on Judgement crits
@@ -59,6 +68,7 @@ local defaults = {
     macroPerChar = true, -- default macros go in per-character slots (false = account-wide)
     macroBlessing = 19740, -- spell ID the "blessing" macro casts (Blessing of Might)
     auraWatch = true,      -- warn when another Paladin in your party runs the same aura
+    noAura = true,         -- warn in combat when you have no aura on
     auraAnnounce = "self", -- also tell the group about a duplicate: "self" | "party" | "say"
 }
 
@@ -72,10 +82,25 @@ local AURA_ANNOUNCE = {
 local VISUALS = {
     alert  = { color = { 1, 0.25, 0.25 }, text = "NO SEAL", pulse = true },
     warn   = { color = { 1, 0.85, 0.2 },  text = "SEAL EXPIRING" },
+    prepull = { color = { 1, 0.85, 0.2 }, text = "NO SEAL" },   -- out of combat
     noattack = { color = { 1, 0.5, 0.1 }, text = "NO AUTO ATTACK", icon = ATTACK_ICON },
     toofar = { color = { 1, 0.5, 0.1 },   text = "TOO FAR", icon = ATTACK_ICON },
     facing = { color = { 1, 0.5, 0.1 },   text = "FACE TARGET", icon = ATTACK_ICON },
+    noaura = { color = { 1, 0.5, 0.1 },   text = "NO AURA", icon = AURA_ICON },
     unlock = { color = { 0.3, 1, 0.4 },   text = "DRAG ME" },
+}
+-- Looks the same, but is its own state: it has the pre-pull sound, and turning into
+-- "warn" when combat starts counts as a new warning.
+VISUALS.prepullwarn = VISUALS.warn
+-- VISUALS keys in the order "preview all" shows them (every distinct warning, so not unlock).
+local PREVIEW_ORDER = {
+    "alert",
+    "warn",
+    "prepull",
+    "noattack",
+    "toofar",
+    "facing",
+    "noaura",
 }
 
 local issecret = issecretvalue or function() return false end
@@ -152,10 +177,13 @@ local timerText = ""
 local lastPing = 0
 local unlocked = false
 local testUntil = 0
+local previewStart          -- GetTime() "preview all" started, nil = not running
 local autoAttacking = false
 local swingFail             -- "toofar" | "facing": why the last swing couldn't land
 local swingFailUntil = 0    -- GetTime() that warning lapses unless the error repeats
 local lastSoft = 0          -- GetTime() of the last soft cue
+local lastPrepull = 0       -- GetTime() of the last pre-pull cue
+local noAuraCued = false    -- NO AURA already played its sound this fight
 local noAttackSince         -- GetTime() we first saw "in combat, not swinging", nil = n/a
 
 -- shown in the options panel; each list also backs its slash command
@@ -169,7 +197,7 @@ local DONATE_LINKS = {     -- /seal donate
     { label = "GitHub Sponsors", text = "https://github.com/sponsors/joshespi" },
 }
 
-local VERSION = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)("SealCheck", "Version") or "?"
+local VERSION = C_AddOns.GetAddOnMetadata("SealCheck", "Version") or "?"
 
 local function Print(msg)
     print("|cffff5555" .. ADDON_TITLE .. "|r: " .. msg)
@@ -189,8 +217,7 @@ local function IsKnown(id)
     return known and true or false
 end
 
--- The global is deprecated on newer clients.
-local SendChat = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+local SendChat = C_ChatInfo.SendChatMessage
 
 -- True in a battleground or other instance group, where party and raid chat can fail.
 local function InInstanceGroup()
@@ -241,14 +268,23 @@ ns.SetEvent = SetEvent
 ns.ForEachBuff = ForEachBuff
 ns.JUDGE_MSG = JUDGE_MSG
 
--- The soft cue, throttled; also used by AuraWatch.lua.
+-- The soft cue, throttled; also used by AuraWatch.lua. Returns true if it played.
 local function PlaySoftSound()
     local now = GetTime()
-    if not db.soundOther or now - lastSoft < SOFT_COOLDOWN then return end
+    if not db.soundOther or now - lastSoft < SOFT_COOLDOWN then return false end
     PlayChoice(db.softSound, defaults.softSound)
     lastSoft = now
+    return true
 end
 ns.PlaySoftSound = PlaySoftSound
+
+-- The pre-pull cue has its own throttle and leaves lastSoft alone, so it never mutes a combat cue.
+local function PlayPrepullSound()
+    local now = GetTime()
+    if not db.soundOther or now - lastPrepull < PREPULL_COOLDOWN then return end
+    PlayChoice(db.softSound, defaults.softSound)
+    lastPrepull = now
+end
 
 -- name is a known localized spell name, or matches the English fallback pattern.
 local function MatchesSpell(name, names, pattern)
@@ -329,27 +365,43 @@ end
 -- and Update() shows it only while something can change on its own.
 local ev = CreateFrame("Frame")
 
+-- No warning applies, in or out of combat.
+local function Suppressed()
+    if not db.enabled then return true end
+    if UnitIsDeadOrGhost("player") then return true end
+    if db.hideMounted and IsMounted() then return true end
+    if db.hideVehicle and UnitInVehicle and UnitInVehicle("player") then return true end
+    return false
+end
+
+-- The target exists, can be attacked and is alive.
+local function HasEnemyTarget()
+    return UnitExists("target") and UnitCanAttack("player", "target")
+        and not UnitIsDeadOrGhost("target")
+end
+
+-- The seal is still up, but inside warnTime.
+local function SealExpiring(now)
+    return now < sealExpires and db.warnTime > 0 and sealExpires - now <= db.warnTime
+end
+
 local function CombatState(now)
     -- cleared on every path; only the no-attack branch below keeps it alive
     local since = noAttackSince
     noAttackSince = nil
-    if not db.enabled or not inCombat then return nil end
-    if UnitIsDeadOrGhost("player") then return nil end
-    if db.hideMounted and IsMounted() then return nil end
-    if db.hideVehicle and UnitInVehicle and UnitInVehicle("player") then return nil end
+    if not inCombat or Suppressed() then return nil end
 
     local settled = now >= combatStart + db.grace
-    if not blind then
+    if not blind and (not db.sealNeedsTarget or HasEnemyTarget()) then
         if now >= sealExpires then
             if settled then return "alert" end
-        elseif db.warnTime > 0 and sealExpires - now <= db.warnTime then
+        elseif SealExpiring(now) then
             return "warn"
         end
     end
 
     local wantsSwing = settled and db.attackAlert
-        and UnitExists("target") and UnitCanAttack("player", "target")
-        and not UnitIsDeadOrGhost("target") and UnitAffectingCombat("target")
+        and HasEnemyTarget() and UnitAffectingCombat("target")
     if wantsSwing and not autoAttacking then
         -- brief debounce so a swing toggling on doesn't flash the cue
         noAttackSince = since or now
@@ -358,12 +410,42 @@ local function CombatState(now)
     end
     -- auto attack is on, but swings are bouncing off range/facing
     if wantsSwing and now < swingFailUntil then return swingFail end
+    if settled and db.noAura and ns.AuraWatch.HasNoAura() then return "noaura" end
     return nil
+end
+
+-- The pre-pull check applies right now, whether or not the seal is fine. Also keeps the
+-- ticker running, since the seal can run down while the target stays selected.
+local function PrepullApplies()
+    if not db.prepull or inCombat or blind then return false end
+    local _, kind = IsInInstance()
+    if kind ~= "party" and kind ~= "raid" then return false end
+    return not Suppressed() and HasEnemyTarget()
+end
+
+local function PrepullState(now)
+    if not PrepullApplies() then return nil end
+    if now >= sealExpires then return "prepull" end
+    return SealExpiring(now) and "prepullwarn" or nil
+end
+
+-- The warning "preview all" is up to; ends the preview after the last one.
+local function PreviewState(now)
+    if not previewStart then return nil end
+    local state = PREVIEW_ORDER[math.floor((now - previewStart) / TEST_SECS) + 1]
+    if not state then previewStart = nil end
+    return state
 end
 
 local function GetState(now)
     if now < testUntil then return "alert" end
-    return CombatState(now) or (unlocked and "unlock" or nil)
+    return PreviewState(now) or CombatState(now) or PrepullState(now) or (unlocked and "unlock" or nil)
+end
+
+-- Seconds for the SEAL EXPIRING countdown; made up during a preview.
+local function WarnLeft(now)
+    if previewStart then return TEST_SECS - (now - previewStart) % TEST_SECS end
+    return sealExpires - now
 end
 
 local function ApplyVisual(state)
@@ -389,23 +471,46 @@ local function ApplyVisual(state)
     warn:Show()
 end
 
+-- Clears the icon and the sound throttles too, so whatever shows next counts as new
+-- and plays its sound.
+local function StopPreview()
+    if not previewStart then return end
+    previewStart = nil
+    lastSoft = 0
+    lastPing = 0
+    ApplyVisual(nil)
+end
+
 local function Update()
+    if inCombat then StopPreview() end   -- never hide a real warning
     local now = GetTime()
     local state = GetState(now)
 
     if state == "alert" then
         local fresh = visual ~= "alert"
         local again = db.repeatEvery > 0 and now - lastPing >= db.repeatEvery
-        if db.sound and (fresh or again) then
+        -- switching targets makes the alert come and go; the test and preview always play
+        local tooSoon = db.sealNeedsTarget and now >= testUntil and not previewStart
+            and now - lastPing < ALERT_COOLDOWN
+        if db.sound and (fresh or again) and not tooSoon then
             PlayChoice(db.alertSound, defaults.alertSound)
             lastPing = now
         end
+    elseif state == "noaura" and not previewStart then
+        -- once per fight, however often other warnings interrupt it; keeps trying each
+        -- tick while the throttle from an earlier cue blocks it
+        if not noAuraCued then noAuraCued = PlaySoftSound() end
     elseif state and state ~= "unlock" and state ~= visual then
-        PlaySoftSound()
+        if not previewStart and (state == "prepull" or state == "prepullwarn") then
+            PlayPrepullSound()
+        else
+            PlaySoftSound()
+        end
     end
 
     -- countdown on the icon while the seal is about to drop
-    local t = state == "warn" and string.format("%d", math.max(0, math.ceil(sealExpires - now))) or ""
+    local expiring = state == "warn" or state == "prepullwarn"
+    local t = expiring and string.format("%d", math.max(0, math.ceil(WarnLeft(now)))) or ""
     if t ~= timerText then
         timer:SetText(t)
         timerText = t
@@ -413,7 +518,7 @@ local function Update()
 
     ApplyVisual(state)
 
-    if inCombat or now < testUntil then ev:Show() else ev:Hide() end
+    if inCombat or now < testUntil or previewStart or PrepullApplies() then ev:Show() else ev:Hide() end
 end
 
 -- settings: every change from the options panel or slash commands goes through here
@@ -425,17 +530,25 @@ local function RefreshOptions()
 end
 ns.RefreshOptions = RefreshOptions
 
+-- group and tip (in NUMBERS, TOGGLES and SOUND_SLOTS) are for the options page: the heading
+-- the control goes under (a GROUPS key in Options.lua) and its tooltip. Controls sort by
+-- order within a group; those without one go last.
 local NUMBERS = {
     { key = "size",        cmd = "size",   lo = 16, hi = 256, step = 4,   fmt = "%d px",  onChange = ApplyLayout,
-      panel = "Icon size",                    chat = "size",               unit = "px" },
+      panel = "Icon size",                    chat = "size",               unit = "px",
+      group = "icon", tip = "How big the warning icon is; its text scales with it." },
     { key = "warnTime",    cmd = "warn",   lo = 0,  hi = 15,  step = 1,   fmt = "%d s",
-      panel = "Expiring warning (0 = off)",   chat = "expiring warning",   unit = "s (0 = off)" },
+      panel = "Expiring warning (0 = off)",   chat = "expiring warning",   unit = "s (0 = off)",
+      group = "seal", order = 1, tip = "Shows SEAL EXPIRING with a countdown when your seal has this many seconds left." },
     { key = "repeatEvery", cmd = "repeat", lo = 0,  hi = 30,  step = 1,   fmt = "%d s",
-      panel = "Repeat sound every (0 = off)", chat = "repeat sound",       unit = "s (0 = off)" },
+      panel = "Repeat sound every (0 = off)", chat = "repeat sound",       unit = "s (0 = off)",
+      group = "sounds", order = 3, tip = "Plays the alert sound again this often while NO SEAL is showing in combat." },
     { key = "grace",       cmd = "grace",  lo = 0,  hi = 5,   step = 0.5, fmt = "%.1f s",
-      panel = "Combat-start grace",           chat = "combat-start grace", unit = "s" },
+      panel = "Combat-start grace",           chat = "combat-start grace", unit = "s",
+      group = "seal", order = 2, tip = "Holds back NO SEAL, NO AURA and the auto attack warnings for this long after combat starts." },
     { key = "judgeCooldown", cmd = "judgecd", lo = 0, hi = 300, step = 5, fmt = "%d s",
-      panel = "Judge shout cooldown",         chat = "judge shout cooldown", unit = "s" },
+      panel = "Judge shout cooldown",         chat = "judge shout cooldown", unit = "s",
+      group = "shouts", order = 2, tip = "Shortest time between two Judgement shouts; 0 shouts on every crit." },
 }
 
 -- Shouts.lua and AuraWatch.lua load after this file, so look them up when called.
@@ -449,24 +562,41 @@ local function ApplyEnabled()
 end
 
 local TOGGLES = {
-    { key = "enabled",     panel = "Enable " .. ADDON_TITLE, onChange = ApplyEnabled },
-    { key = "sound",       panel = "Play warning sound",      cmd = "sound",   chat = "sound" },
-    { key = "soundOther",  panel = "Soft sound for other warnings", cmd = "sound2", chat = "soft warning sound" },
-    { key = "attackAlert", panel = "Warn when not auto attacking or swings can't land", cmd = "attack", chat = "auto attack warning" },
-    { key = "hideMounted", panel = "Hide while mounted",      cmd = "mounted", chat = "hide while mounted" },
-    { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle" },
+    { key = "enabled",     panel = "Enable " .. ADDON_TITLE, onChange = ApplyEnabled,
+      group = "general", tip = "Master switch for every warning, the shout, the announce and aura watch." },
+    { key = "sound",       panel = "Play warning sound",      cmd = "sound",   chat = "sound",
+      group = "sounds", order = 1, tip = "Plays the alert sound when NO SEAL appears in combat." },
+    { key = "soundOther",  panel = "Soft sound for other warnings", cmd = "sound2", chat = "soft warning sound",
+      group = "sounds", order = 4, tip = "Plays the soft sound once when any other warning appears." },
+    { key = "sealNeedsTarget", panel = "Only warn about seals when an enemy is targeted", cmd = "needtarget", chat = "seal warnings need an enemy target",
+      group = "seal", tip = "Keeps NO SEAL and SEAL EXPIRING quiet in combat unless your target is a living enemy." },
+    { key = "prepull",     panel = "Warn about a missing seal before the pull", cmd = "prepull", chat = "pre-pull seal warning",
+      group = "seal", tip = "Checks your seal out of combat too, when you target an enemy in a dungeon or raid." },
+    { key = "attackAlert", panel = "Warn when not auto attacking or swings can't land", cmd = "attack", chat = "auto attack warning",
+      group = "attack", tip = "Shows NO AUTO ATTACK, TOO FAR or FACE TARGET while you fight a target." },
+    { key = "hideMounted", panel = "Hide while mounted",      cmd = "mounted", chat = "hide while mounted",
+      group = "general", tip = "Shows no seal, auto attack or NO AURA warnings while you are mounted." },
+    { key = "hideVehicle", panel = "Hide while in a vehicle", cmd = "vehicle", chat = "hide in vehicle",
+      group = "general", tip = "Shows no seal, auto attack or NO AURA warnings while you are in a vehicle." },
     { key = "judgeShout",  panel = 'Say "' .. JUDGE_MSG .. '" on Judgement crits', cmd = "judge", chat = "judge shout",
-      onChange = ApplyShouts },
+      onChange = ApplyShouts,
+      group = "shouts", order = 1, tip = "Uses say inside instances and an emote everywhere else." },
     { key = "diAnnounce",  panel = "Announce Divine Intervention to your group", cmd = "di", chat = "divine intervention announce",
-      onChange = ApplyShouts },
+      onChange = ApplyShouts,
+      group = "shouts", order = 3, tip = "Tells your group who you cast it on and what they should do next." },
     -- no cmd: /seal auras also has subcommands, so the slash handler toggles it
     { key = "auraWatch",   panel = "Warn when another Paladin in your party runs the same aura", chat = "aura watch",
-      onChange = ApplyAuraWatch },
+      onChange = ApplyAuraWatch,
+      group = "auras", order = 1, tip = "Checks out of combat only, and warns just you unless you choose to tell the group below." },
+    { key = "noAura",      panel = "Warn when you have no aura on in combat", cmd = "noaura", chat = "no aura warning",
+      group = "auras", tip = "Shows NO AURA while you fight with no Paladin aura on, if no other warning is showing." },
 }
 
 local SOUND_SLOTS = {
-    { key = "alertSound", cmd = "alertsound", panel = "Alert sound (no seal)",       chat = "alert sound" },
-    { key = "softSound",  cmd = "softsound",  panel = "Soft sound (other warnings)", chat = "soft sound" },
+    { key = "alertSound", cmd = "alertsound", panel = "Alert sound (no seal)",       chat = "alert sound",
+      group = "sounds", order = 2, tip = "The sound for NO SEAL in combat; picking one plays it." },
+    { key = "softSound",  cmd = "softsound",  panel = "Soft sound (other warnings)", chat = "soft sound",
+      group = "sounds", order = 5, tip = "The sound for every warning except the in-combat NO SEAL; picking one plays it." },
 }
 
 local NUMBER_CMDS, TOGGLE_CMDS, TOGGLE_KEYS, SOUND_CMDS = {}, {}, {}, {}
@@ -510,16 +640,61 @@ local function SetUnlocked(v)
 end
 
 local function StartTest()
+    StopPreview()
     testUntil = GetTime() + TEST_SECS
     Update()
 end
 
+-- Shows each warning in PREVIEW_ORDER for TEST_SECS. Returns true if it started.
+local function StartPreview()
+    if inCombat or InCombatLockdown() then
+        Print("can't preview every warning in combat")
+        return false
+    end
+    testUntil = 0
+    ApplyVisual(nil)   -- so the first warning plays its sound even if it was already showing
+    previewStart = GetTime()
+    Update()
+    return true
+end
+
+-- A table default is copied, so changing the setting never changes the default.
+local function CopyDefault(v)
+    return type(v) == "table" and { unpack(v) } or v
+end
+
 local function ResetLayout()
-    db.point = { unpack(defaults.point) }
+    db.point = CopyDefault(defaults.point)
     db.size = defaults.size
     ApplyLayout()
     RefreshOptions()
 end
+
+-- Changes db in place: the options pages hold on to the table. Learned durations and
+-- lastIcon (not in defaults) are kept.
+local function ResetAll()
+    for k, v in pairs(defaults) do
+        if k ~= "durations" then db[k] = CopyDefault(v) end
+    end
+    ApplyLayout()
+    ApplyEnabled()
+    SetUnlocked(false)   -- also refreshes the panel and calls Update
+    Print("all settings reset")
+end
+
+local RESET_POPUP = "SEALCHECK_RESET_ALL"
+StaticPopupDialogs[RESET_POPUP] = {
+    text = "Reset all " .. ADDON_TITLE .. " settings to their defaults? Learned seal durations are kept.",
+    button1 = YES or "Yes",
+    button2 = NO or "No",
+    OnAccept = function() ResetAll() end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+local function ConfirmResetAll() StaticPopup_Show(RESET_POPUP) end
 
 -- for Options.lua (db and unlocked change after load, so neither is handed out as a value)
 ns.Settings = {
@@ -540,7 +715,9 @@ ns.Settings = {
     SetSound = SetSound,
     SetUnlocked = SetUnlocked,
     StartTest = StartTest,
+    StartPreview = StartPreview,
     ResetLayout = ResetLayout,
+    ConfirmResetAll = ConfirmResetAll,
     SoundLabel = SoundLabel,
     FindAnnounce = FindAnnounce,
     IsUnlocked = function() return unlocked end,
@@ -582,6 +759,7 @@ local function ScanAuras()
         C_Timer.After(AURA_RETRY, function()
             retryPending = false
             ScanAuras()
+            Update()   -- the pre-pull check may have been waiting on this
         end)
     end
 end
@@ -594,6 +772,7 @@ local function OnCast(spellID)
         ScanAuras()
         return true
     end
+    if SEAL_PROC_IDS[spellID] then return false end
     local name = SpellName(spellID)
     if not IsSeal(name) then return false end
     sealExpires = GetTime() + (db.durations[name] or DEFAULT_DURATION)
@@ -624,7 +803,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         db = SealCheckDB
         for k, v in pairs(defaults) do
             if db[k] == nil then
-                db[k] = type(v) == "table" and { unpack(v) } or v
+                db[k] = CopyDefault(v)
             end
         end
         ApplyLayout()
@@ -650,8 +829,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
         ns.Shouts.Init()      -- here, not at PLAYER_LOGIN, where the client can block it
         ns.AuraWatch.Init()   -- same: register nothing until loading is done
         inCombat = InCombatLockdown()
-        local isCurrent = C_Spell and C_Spell.IsCurrentSpell or IsCurrentSpell
-        local attacking = isCurrent and isCurrent(AUTO_ATTACK_ID)
+        local attacking = C_Spell.IsCurrentSpell(AUTO_ATTACK_ID)
         autoAttacking = not issecret(attacking) and attacking and true or false
         if inCombat then
             -- reloaded mid-fight: auras are secret and we missed the casts
@@ -681,6 +859,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         combatStart = GetTime()
+        noAuraCued = false
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
@@ -718,12 +897,14 @@ end
 local HELP = {
     "/seal config - open options panel",
     "/seal unlock | lock - move the icon",
-    "/seal test - preview the alert",
+    "/seal test | test all - preview the alert, or every warning",
+    "/seal needtarget | prepull - seal warnings only with an enemy targeted, or before the pull too",
     "/seal toggle | sound | sound2 | attack | mounted | vehicle | judge | di - toggles",
     "/seal size <16-256> | warn <sec> | repeat <sec> | grace <sec> | judgecd <sec>",
     "/seal alertsound <name> | softsound <name> - pick sounds",
-    "/seal reset | status",
-    "/seal auras - toggle the double-aura warning",
+    "/seal reset | resetall - reset position and size, or all settings",
+    "/seal status - show the current state",
+    "/seal auras | noaura - toggle the double-aura or no-aura warning",
     "/seal auras list | announce <" .. ANNOUNCE_KEYS .. "> - party auras, group message",
     "/seal macros - open the macro options",
     "/seal macro list | create <key> - default Paladin macros",
@@ -775,8 +956,14 @@ SlashCmdList.SEALCHECK = function(msg)
         SetUnlocked(false)
         Print("locked")
     elseif cmd == "test" then
-        StartTest()
-        Print(string.format("previewing alert for %ds", TEST_SECS))
+        if arg == "all" then
+            if StartPreview() then
+                Print(string.format("previewing every warning, %ds each", TEST_SECS))
+            end
+        else
+            StartTest()
+            Print(string.format("previewing alert for %ds", TEST_SECS))
+        end
     elseif cmd == "macros" then
         ns.Options.OpenMacros()
     elseif cmd == "macro" then
@@ -814,6 +1001,8 @@ SlashCmdList.SEALCHECK = function(msg)
     elseif cmd == "reset" then
         ResetLayout()
         Print("position and size reset")
+    elseif cmd == "resetall" then
+        ConfirmResetAll()
     elseif cmd == "status" then
         local left = sealExpires - GetTime()
         local s = sealExpires == 0 and "none"

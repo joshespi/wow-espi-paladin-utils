@@ -1,0 +1,24 @@
+name: Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  luacheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Lua 5.1 and luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential lua5.1 liblua5.1-0-dev luarocks unzip
+          sudo luarocks --lua-version=5.1 install luacheck 1.2.0-1
+      - name: Lint
+        run: luacheck .

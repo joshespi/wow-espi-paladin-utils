@@ -87,6 +87,18 @@ local function FormAura()
     return name and AURA_BY_NAME[name]
 end
 
+-- For the NO AURA warning; safe in combat. True only when we surely have no aura on
+-- and know one to turn on. A hidden or missing form is never a guess.
+local function HasNoAura()
+    if not GetShapeshiftForm then return false end
+    local idx = GetShapeshiftForm()
+    if issecret(idx) or idx ~= 0 then return false end
+    for _, id in ipairs(AURA_SPELL_IDS) do
+        if IsKnown(id) then return true end
+    end
+    return false
+end
+
 -- Aura range is 30 yd. CheckInteractDistance 4 is about 28 yd; UnitInRange
 -- (about 40 yd) is the fallback. Offline, dead or unseen members never count.
 local function InAuraRange(unit)
@@ -424,4 +436,4 @@ local function Init()
     Apply()
 end
 
-ns.AuraWatch = { Init = Init, Apply = Apply, List = List }
+ns.AuraWatch = { Init = Init, Apply = Apply, List = List, HasNoAura = HasNoAura }
